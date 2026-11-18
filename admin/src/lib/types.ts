@@ -15,8 +15,9 @@ export type Health = {
 
 export type BotInfo = {
   ok: boolean;
-  bot: { id?: number; username?: string; name?: string };
+  bot: { id?: number | null; username?: string; name?: string };
   supabase_verified_channels?: number[];
+  supabase_verified_channels_count?: number;
   poller?: Health["poller"];
 };
 
@@ -51,4 +52,19 @@ export type ChannelRow = {
   selected_plan?: string | null;
   has_active_subscription?: boolean;
   allowed_now?: boolean;
+};
+
+export type Overview = {
+  ok: boolean;
+  bot: BotInfo["bot"];
+  poller: Health["poller"];
+  stats: {
+    customers: number;
+    active_plans: number;
+    pending_payment: number;
+    verified_channels: number;
+    pending_channels: number;
+  };
+  users: UserRow[];
+  channels: ChannelRow[];
 };

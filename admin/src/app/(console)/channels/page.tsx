@@ -16,7 +16,7 @@ export default async function ChannelsPage() {
       <div>
         <h1 className="font-display text-3xl tracking-tight">Channels</h1>
         <p className="mt-1 text-[var(--muted)]">
-          Revoke removes access in Supabase and asks the bot to leave.
+          Linked Telegram channels. Revoke clears access and asks the bot to leave.
         </p>
       </div>
 

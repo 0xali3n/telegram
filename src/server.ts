@@ -7,6 +7,7 @@ import * as db from "./db.js";
 import { hub } from "./hub.js";
 import {
   getBotId,
+  getBotSnapshot,
   getBotUsername,
   handleUpdate,
   pollStatus,
@@ -178,18 +179,44 @@ export function createApp() {
   app.get("/admin/channels", requireAdminMw, async (_req, res, next) => {
     try {
       const channels = await db.listAllChannels();
-      const enriched = [];
-      for (const ch of channels) {
-        const sub = await db.getActiveSubscription(Number(ch.telegram_id));
-        enriched.push({
-          ...ch,
-          has_active_subscription: Boolean(sub),
-          allowed_now: ch.chat_id
-            ? Boolean(await db.isChannelAllowed(Number(ch.chat_id), ch.username))
-            : ch.status === "pending" && Boolean(sub),
-        });
+      res.json({ ok: true, count: channels.length, channels });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/admin/overview", requireAdminMw, async (_req, res, next) => {
+    try {
+      const overview = await db.adminOverviewStats();
+      const snap = getBotSnapshot();
+      res.json({
+        ok: true,
+        bot: { id: snap.id, username: snap.username, name: snap.name },
+        poller: pollStatus,
+        stats: overview.stats,
+        users: overview.users,
+        channels: overview.channels,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/admin/users/:telegramId/mark-paid", requireAdminMw, async (req, res, next) => {
+    try {
+      const telegramId = Number(req.params.telegramId);
+      const user = await db.getUser(telegramId);
+      if (!user) {
+        res.status(404).json({ detail: "User not found" });
+        return;
       }
-      res.json({ ok: true, count: enriched.length, channels: enriched });
+      if (!user.selected_plan) {
+        res.status(400).json({ detail: "User has no selected plan" });
+        return;
+      }
+      const sub = await db.markSubscriptionPaid(telegramId);
+      await db.setFlow(telegramId, "await_verify");
+      res.json({ ok: true, subscription: sub, user: await db.getUser(telegramId) });
     } catch (err) {
       next(err);
     }
@@ -228,14 +255,23 @@ export function createApp() {
     res.json({ ok: true, poller: pollStatus });
   });
 
-  app.get("/bot", async (_req, res, next) => {
+  app.get("/bot", async (req, res, next) => {
     try {
-      const me = await tg.getMe(botToken());
-      const verifiedIds = [...(await db.listVerifiedChannelIds())].sort((a, b) => a - b);
+      const refresh = String(req.query.refresh || "") === "1";
+      let snap = getBotSnapshot();
+      if (refresh || snap.id == null) {
+        const me = await tg.getMe(botToken());
+        snap = {
+          id: Number(me.id),
+          username: me.username || snap.username,
+          name: me.first_name || snap.name,
+        };
+      }
       res.json({
         ok: true,
-        bot: { id: me.id, username: me.username, name: me.first_name },
-        supabase_verified_channels: verifiedIds,
+        bot: { id: snap.id, username: snap.username, name: snap.name },
+        // Cached at boot / after updates — never blocks page nav on Telegram or Supabase
+        supabase_verified_channels_count: Number(pollStatus.verified_channels ?? 0),
         poller: pollStatus,
       });
     } catch (err: any) {

@@ -1,65 +1,70 @@
 import Link from "next/link";
-import { fetchBot, fetchHealth, fetchUsers, ApiError } from "@/lib/api";
+import { fetchHealth, fetchOverview, ApiError } from "@/lib/api";
 import { StatusPill } from "@/components/StatusPill";
 
 export const dynamic = "force-dynamic";
 
 export default async function DashboardPage() {
-  let healthError: string | null = null;
-  let usersError: string | null = null;
+  let error: string | null = null;
 
-  const health = await fetchHealth().catch((e) => {
-    healthError = e instanceof ApiError ? e.message : "API offline";
-    return null;
-  });
-  const bot = await fetchBot().catch(() => null);
-  const users = await fetchUsers().catch((e) => {
-    usersError = e instanceof ApiError ? e.message : "Auth failed";
-    return [];
-  });
+  // Health is free/local; overview is one authenticated round-trip (was 3 sequential).
+  const [health, overview] = await Promise.all([
+    fetchHealth().catch((e) => {
+      error = e instanceof ApiError ? e.message : "API offline";
+      return null;
+    }),
+    fetchOverview().catch((e) => {
+      if (!error) error = e instanceof ApiError ? e.message : "Admin call failed";
+      return null;
+    }),
+  ]);
 
-  const active = users.filter((u) => u.plan_status === "active").length;
-  const verified = users.filter((u) => u.channel_status === "verified").length;
-  const pendingPay = users.filter((u) => u.plan_status === "pending_payment").length;
-  const poller = health?.poller;
+  const poller = overview?.poller || health?.poller;
+  const stats = overview?.stats || {
+    customers: 0,
+    active_plans: 0,
+    pending_payment: 0,
+    verified_channels: 0,
+    pending_channels: 0,
+  };
 
   return (
     <div className="space-y-8">
-      <div>
-        <h1 className="font-display text-3xl tracking-tight">Overview</h1>
-        <p className="mt-1 text-[var(--muted)]">
-          Live view from FastAPI → Supabase. Secrets never leave the API server.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-3xl tracking-tight">Overview</h1>
+          <p className="mt-1 text-[var(--muted)]">
+            Live operators console — Node API → Supabase. Secrets stay on the API.
+          </p>
+        </div>
+        <StatusPill
+          value={poller?.running ? "bot online" : "bot down"}
+          tone={poller?.running ? "ok" : "danger"}
+        />
       </div>
 
-      {healthError ? (
+      {error ? (
         <p className="border border-[#f0cfcf] bg-[#fff5f5] px-4 py-3 text-sm text-[var(--danger)]">
-          FastAPI unreachable at <code>API_BASE_URL</code>: {healthError}. Start{" "}
-          <code>./start.sh</code> in the bot project.
-        </p>
-      ) : null}
-      {usersError ? (
-        <p className="border border-[#f0cfcf] bg-[#fff5f5] px-4 py-3 text-sm text-[var(--danger)]">
-          Admin call failed: {usersError}
+          API issue: {error}. Start the bot with <code>npm start</code> in the project root.
         </p>
       ) : null}
 
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {[
-          { label: "Customers", value: String(users.length) },
-          { label: "Active plans", value: String(active) },
-          { label: "Verified channels", value: String(verified) },
-          { label: "Awaiting payment", value: String(pendingPay) },
+          { label: "Customers", value: String(stats.customers), href: "/users" },
+          { label: "Active plans", value: String(stats.active_plans), href: "/users" },
+          { label: "Verified", value: String(stats.verified_channels), href: "/channels" },
+          { label: "Pending channels", value: String(stats.pending_channels), href: "/channels" },
+          { label: "Awaiting payment", value: String(stats.pending_payment), href: "/users" },
         ].map((s) => (
-          <div
+          <Link
             key={s.label}
-            className="border border-[var(--line)] bg-[var(--bg-elevated)] px-4 py-5"
+            href={s.href}
+            className="border border-[var(--line)] bg-[var(--bg-elevated)] px-4 py-5 transition hover:border-[var(--accent)]"
           >
-            <p className="text-xs uppercase tracking-[0.16em] text-[var(--muted)]">
-              {s.label}
-            </p>
+            <p className="text-xs uppercase tracking-[0.16em] text-[var(--muted)]">{s.label}</p>
             <p className="mt-2 font-display text-3xl">{s.value}</p>
-          </div>
+          </Link>
         ))}
       </section>
 
@@ -75,7 +80,7 @@ export default async function DashboardPage() {
           <dl className="mt-4 space-y-2 text-sm">
             <div className="flex justify-between gap-4 border-b border-[var(--line)] py-2">
               <dt className="text-[var(--muted)]">Bot</dt>
-              <dd>@{bot?.bot?.username || "—"}</dd>
+              <dd>@{overview?.bot?.username || "—"}</dd>
             </div>
             <div className="flex justify-between gap-4 border-b border-[var(--line)] py-2">
               <dt className="text-[var(--muted)]">Mode</dt>
@@ -101,11 +106,11 @@ export default async function DashboardPage() {
         </div>
 
         <div className="border border-[var(--line)] bg-[var(--bg-elevated)] p-5">
-          <h2 className="font-display text-xl">Quick links</h2>
+          <h2 className="font-display text-xl">Operator tools</h2>
           <ul className="mt-4 space-y-3 text-sm">
             <li>
               <Link className="text-[var(--accent)] underline-offset-2 hover:underline" href="/users">
-                Browse customers →
+                Customers — mark paid, review plans →
               </Link>
             </li>
             <li>
@@ -113,11 +118,19 @@ export default async function DashboardPage() {
                 className="text-[var(--accent)] underline-offset-2 hover:underline"
                 href="/channels"
               >
-                Manage channels / revoke →
+                Channels — revoke / leave →
+              </Link>
+            </li>
+            <li>
+              <Link
+                className="text-[var(--accent)] underline-offset-2 hover:underline"
+                href="/activity"
+              >
+                Activity — recent Telegram events →
               </Link>
             </li>
             <li className="text-[var(--muted)]">
-              FastAPI live feed:{" "}
+              Live SSE feed:{" "}
               <a
                 className="text-[var(--accent)] underline-offset-2 hover:underline"
                 href="http://127.0.0.1:8000/live"

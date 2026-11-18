@@ -86,6 +86,31 @@ export async function getUser(telegramId: number) {
   return data?.[0] || null;
 }
 
+/** One Supabase round-trip for bot UX (subscription + channels). */
+export async function getUserBundle(telegramId: number) {
+  const user = await getUser(telegramId);
+  const channels = channelsList(user).map((ch) => ({ ...ch, telegram_id: telegramId }));
+  channels.reverse();
+  const sub =
+    user && user.plan_status === "active"
+      ? {
+          telegram_id: telegramId,
+          plan_code: user.selected_plan,
+          status: "active" as const,
+          paid_at: user.paid_at,
+        }
+      : null;
+  return {
+    user: user || null,
+    channels,
+    verified: channels.filter((c) => c.status === "verified"),
+    pending: channels.filter((c) => c.status === "pending"),
+    sub,
+    flow: user?.flow_state || "idle",
+    selectedPlan: user?.selected_plan || null,
+  };
+}
+
 export async function upsertUser(telegramId: number, username?: string | null, firstName?: string | null) {
   const existing = await getUser(telegramId);
   if (existing) {
@@ -257,6 +282,7 @@ export async function listAllChannels() {
   const out: any[] = [];
   for (const user of data || []) {
     const tid = Number(user.telegram_id);
+    const active = user.plan_status === "active";
     let chans = channelsList(user);
     if (!chans.length && user.channel_username) {
       chans = [
@@ -270,16 +296,89 @@ export async function listAllChannels() {
       ];
     }
     for (const ch of chans) {
+      const status = ch.status || null;
       out.push({
         ...ch,
         telegram_id: tid,
         owner_username: user.username,
         plan_status: user.plan_status,
         selected_plan: user.selected_plan,
+        has_active_subscription: active,
+        // Derived locally — avoids N+1 Supabase/Telegram calls per channel
+        allowed_now:
+          status === "verified" && active && ch.chat_id != null
+            ? true
+            : status === "pending" && active,
       });
     }
   }
   return out;
+}
+
+export async function adminOverviewStats() {
+  // One users table scan → derive customer + channel stats (no N+1)
+  const { data } = await getClient().from("users").select("*").order("updated_at", { ascending: false });
+  const rows = data || [];
+  const users = rows.map((user) => ({
+    telegram_id: user.telegram_id,
+    username: user.username,
+    first_name: user.first_name,
+    flow_state: user.flow_state,
+    selected_plan: user.selected_plan,
+    plan_status: user.plan_status,
+    payment_status: user.payment_status,
+    payment_amount: user.payment_amount,
+    paid_at: user.paid_at,
+    channel_username: user.channel_username,
+    channel_chat_id: user.channel_chat_id,
+    channel_title: user.channel_title,
+    channel_status: user.channel_status,
+    channel_verified_at: user.channel_verified_at,
+    updated_at: user.updated_at,
+    created_at: user.created_at,
+  }));
+  const channels: any[] = [];
+  for (const user of rows) {
+    const tid = Number(user.telegram_id);
+    const active = user.plan_status === "active";
+    let chans = channelsList(user);
+    if (!chans.length && user.channel_username) {
+      chans = [
+        {
+          username: user.channel_username,
+          chat_id: user.channel_chat_id,
+          title: user.channel_title,
+          status: user.channel_status,
+          verified_at: user.channel_verified_at,
+        },
+      ];
+    }
+    for (const ch of chans) {
+      channels.push({
+        ...ch,
+        telegram_id: tid,
+        owner_username: user.username,
+        plan_status: user.plan_status,
+        selected_plan: user.selected_plan,
+        has_active_subscription: active,
+        allowed_now:
+          ch.status === "verified" && active && ch.chat_id != null
+            ? true
+            : ch.status === "pending" && active,
+      });
+    }
+  }
+  return {
+    users,
+    channels,
+    stats: {
+      customers: users.length,
+      active_plans: users.filter((u) => u.plan_status === "active").length,
+      pending_payment: users.filter((u) => u.plan_status === "pending_payment").length,
+      verified_channels: channels.filter((c) => c.status === "verified").length,
+      pending_channels: channels.filter((c) => c.status === "pending").length,
+    },
+  };
 }
 
 export async function getChannelByChatId(chatId: number) {

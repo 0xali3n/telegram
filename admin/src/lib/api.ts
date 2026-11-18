@@ -1,5 +1,5 @@
 import { apiBaseUrl, getAdminToken } from "./auth";
-import type { BotInfo, ChannelRow, Health, UserRow } from "./types";
+import type { BotInfo, ChannelRow, Health, Overview, UserRow } from "./types";
 
 export class ApiError extends Error {
   status: number;
@@ -43,6 +43,11 @@ export async function fetchBot(): Promise<BotInfo> {
   return res.json();
 }
 
+/** Single round-trip for Overview (bot cache + stats + users). */
+export async function fetchOverview(): Promise<Overview> {
+  return adminFetch("/admin/overview");
+}
+
 export async function fetchUsers(): Promise<UserRow[]> {
   const data = await adminFetch("/admin/users");
   return data.users || [];
@@ -53,8 +58,18 @@ export async function fetchChannels(): Promise<ChannelRow[]> {
   return data.channels || [];
 }
 
+export async function fetchIncoming(limit = 40) {
+  const res = await fetch(`${apiBaseUrl()}/incoming?limit=${limit}`, { cache: "no-store" });
+  if (!res.ok) throw new ApiError(res.status, "Incoming feed failed");
+  return res.json();
+}
+
 export async function revokeChannel(chatId: number) {
   return adminFetch(`/admin/channels/${chatId}`, { method: "DELETE" });
+}
+
+export async function markUserPaid(telegramId: number) {
+  return adminFetch(`/admin/users/${telegramId}/mark-paid`, { method: "POST" });
 }
 
 export async function verifySession(token: string): Promise<boolean> {

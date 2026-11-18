@@ -1,4 +1,5 @@
 import * as db from "./db.js";
+import { getBotId } from "./runtime.js";
 import * as tg from "./tg.js";
 
 type JsonObject = Record<string, any>;
@@ -10,11 +11,12 @@ const CHANNEL_RE = /(?:https?:\/\/)?t\.me\/([A-Za-z0-9_]+)|@([A-Za-z0-9_]+)/;
 const BOT_COMMANDS = [
   { command: "start", description: "Home" },
   { command: "menu", description: "All options" },
-  { command: "plans", description: "Plans" },
-  { command: "profile", description: "Account" },
+  { command: "plans", description: "Plans & pricing" },
+  { command: "connect", description: "Connect channel" },
   { command: "status", description: "Automation status" },
+  { command: "profile", description: "Your account" },
   { command: "help", description: "How it works" },
-  { command: "support", description: "Support" },
+  { command: "support", description: "Get help" },
   { command: "cancel", description: "Cancel setup" },
 ];
 
@@ -86,11 +88,15 @@ function menuKb(): ReplyMarkup {
   return kb([
     [
       { text: "Home", callback_data: "menu:home" },
+      { text: "Status", callback_data: "menu:status" },
+    ],
+    [
       { text: "Plans", callback_data: "menu:plans" },
+      { text: "Connect channel", callback_data: "menu:connect" },
     ],
     [
       { text: "Profile", callback_data: "menu:profile" },
-      { text: "Status", callback_data: "menu:status" },
+      { text: "Add channel", callback_data: "menu:add_channel" },
     ],
     [
       { text: "Help", callback_data: "menu:help" },
@@ -123,20 +129,15 @@ function parseChannelUsername(text: string): string | null {
 }
 
 async function state(telegramId: number) {
-  const [sub, channels, userRow] = await Promise.all([
-    db.getActiveSubscription(telegramId),
-    db.listChannels(telegramId),
-    db.getUser(telegramId),
-  ]);
-  const user = userRow || {};
+  const bundle = await db.getUserBundle(telegramId);
   return {
-    sub,
-    channels,
-    verified: channels.filter((channel) => channel.status === "verified"),
-    pending: channels.filter((channel) => channel.status === "pending"),
-    flow: user.flow_state || "idle",
-    selectedPlan: user.selected_plan,
-    user,
+    sub: bundle.sub,
+    channels: bundle.channels,
+    verified: bundle.verified,
+    pending: bundle.pending,
+    flow: bundle.flow,
+    selectedPlan: bundle.selectedPlan,
+    user: bundle.user || {},
   };
 }
 
@@ -226,18 +227,32 @@ async function showHome(
 }
 
 async function showMenu(token: string, telegramId: number): Promise<void> {
-  await send(token, telegramId, "Menu", menuKb(), false);
+  await send(
+    token,
+    telegramId,
+    "<b>Menu</b>\nPick an option below.",
+    menuKb()
+  );
 }
 
 async function showPlans(token: string, telegramId: number): Promise<void> {
-  await send(token, telegramId, "<b>Plans</b>", plansKb());
+  await send(
+    token,
+    telegramId,
+    "<b>Plans</b>\nSports / news / analysis only — no betting funnels.\nChoose one:",
+    plansKb()
+  );
 }
 
 async function showProfile(token: string, telegramId: number): Promise<void> {
   await send(token, telegramId, await db.profileSummary(telegramId), doneKb(), false);
 }
 
-async function showStatus(token: string, telegramId: number): Promise<void> {
+async function showStatus(
+  token: string,
+  telegramId: number,
+  botUsername: string
+): Promise<void> {
   const current = await state(telegramId);
   let automation = "🔴 OFF";
   if (current.verified.length && current.sub) automation = "🟢 ON";
@@ -248,26 +263,91 @@ async function showStatus(token: string, telegramId: number): Promise<void> {
   const lines = [`<b>Status</b> ${automation}`, `Plan: ${plan}`];
   for (const channel of current.verified) lines.push(`• @${channel.username} live`);
   for (const channel of current.pending) lines.push(`• @${channel.username} pending`);
+  if (!current.channels.length) lines.push("• no channels yet");
 
   if (current.pending.length && current.sub) {
-    const me = await tg.getMe(token);
-    await send(
-      token,
-      telegramId,
-      lines.join("\n"),
-      connectKb(me.username || "Ind_ProtectionBot")
-    );
+    await send(token, telegramId, lines.join("\n"), connectKb(botUsername, true));
     return;
   }
   await send(token, telegramId, lines.join("\n"), doneKb());
+}
+
+async function showConnect(
+  token: string,
+  telegramId: number,
+  botUsername: string
+): Promise<void> {
+  const current = await state(telegramId);
+  if (!current.sub) {
+    await send(
+      token,
+      telegramId,
+      "No active plan yet. Pick a plan first, then connect your channel.",
+      plansKb()
+    );
+    return;
+  }
+  if (current.pending.length) {
+    const username = current.pending[0].username;
+    await send(
+      token,
+      telegramId,
+      `<b>Connect @${username}</b>\nTap below → leave <b>all</b> admin toggles ON.\nI’ll finish automatically.`,
+      connectKb(botUsername, true)
+    );
+    return;
+  }
+  if (current.verified.length) {
+    await send(
+      token,
+      telegramId,
+      `<b>Already live</b> on ${current.verified.map((c) => `@${c.username}`).join(", ")}.\nUse Add channel to link another.`,
+      doneKb()
+    );
+    return;
+  }
+  await send(
+    token,
+    telegramId,
+    "<b>Send your channel</b>\n<code>@mychannel</code> or t.me link",
+    kb([[{ text: "← Menu", callback_data: "menu:open" }]])
+  );
+  await db.setFlow(telegramId, "await_channel", current.selectedPlan);
+}
+
+async function showAddChannel(token: string, telegramId: number): Promise<void> {
+  const current = await state(telegramId);
+  if (!current.sub) {
+    await send(token, telegramId, "Activate a plan before adding channels.", plansKb());
+    return;
+  }
+  const plan = db.PLANS[current.sub.plan_code || ""] || db.PLANS[current.selectedPlan || ""];
+  const max = plan?.max_channels || 1;
+  const used = current.channels.filter((c) => c.status !== "revoked").length;
+  if (used >= max) {
+    await send(
+      token,
+      telegramId,
+      `<b>Channel limit</b>\nPlan allows ${max}. Upgrade for more.`,
+      plansKb()
+    );
+    return;
+  }
+  await db.setFlow(telegramId, "await_channel", current.selectedPlan);
+  await send(
+    token,
+    telegramId,
+    `<b>Add channel</b> (${used}/${max})\nSend <code>@mychannel</code> or t.me link`,
+    kb([[{ text: "← Menu", callback_data: "menu:open" }]])
+  );
 }
 
 async function showHelp(token: string, telegramId: number): Promise<void> {
   await send(
     token,
     telegramId,
-    "<b>How it works</b>\n1. Pick plan → send @channel\n2. Confirm payment\n3. Add me (all rights ON) — auto-connects\n4. Post a draft in the channel\n\n/menu · /cancel",
-    plansKb()
+    "<b>How it works</b>\n1. Pick a plan → send @channel\n2. Confirm payment (I’ve paid)\n3. Add me with all admin toggles ON — auto-connects\n4. Post a short draft in the channel — I rewrite + remove the draft\n\nCommands: /start /menu /status /profile /cancel",
+    menuKb()
   );
 }
 
@@ -275,8 +355,8 @@ async function showSupport(token: string, telegramId: number): Promise<void> {
   await send(
     token,
     telegramId,
-    "<b>Support</b>\nAdd me again with all toggles green.\nInclude your @username + channel when messaging the operator.",
-    doneKb()
+    "<b>Support</b>\n• Re-add me with every toggle ON\n• Use Retry verify after fixing rights\n• Message the operator with your @username + channel\n\nSports / news / analysis only — no betting.",
+    menuKb()
   );
 }
 
@@ -323,7 +403,7 @@ export async function handlePrivateMessage(
     return;
   }
   if (command === "/status") {
-    await showStatus(token, telegramId);
+    await showStatus(token, telegramId, botUsername);
     return;
   }
   if (command === "/help") {
@@ -332,6 +412,10 @@ export async function handlePrivateMessage(
   }
   if (command === "/support") {
     await showSupport(token, telegramId);
+    return;
+  }
+  if (command === "/connect") {
+    await showConnect(token, telegramId, botUsername);
     return;
   }
   if (command === "/cancel") {
@@ -424,21 +508,39 @@ export async function handleCallback(
     return;
   }
 
-  const menuActions: Record<string, (token: string, telegramId: number) => Promise<void>> = {
-    "menu:plans": showPlans,
-    "menu:profile": showProfile,
-    "menu:status": showStatus,
-    "menu:help": showHelp,
-    "menu:support": showSupport,
-  };
-  if (menuActions[data]) {
+  if (data === "menu:plans") {
     await tg.answerCallbackQuery(token, callbackId);
-    await menuActions[data](token, telegramId);
+    await showPlans(token, telegramId);
     return;
   }
-  if (data === "menu:setup") {
+  if (data === "menu:profile") {
     await tg.answerCallbackQuery(token, callbackId);
-    await showHome(token, telegramId, botUsername);
+    await showProfile(token, telegramId);
+    return;
+  }
+  if (data === "menu:status") {
+    await tg.answerCallbackQuery(token, callbackId);
+    await showStatus(token, telegramId, botUsername);
+    return;
+  }
+  if (data === "menu:help") {
+    await tg.answerCallbackQuery(token, callbackId);
+    await showHelp(token, telegramId);
+    return;
+  }
+  if (data === "menu:support") {
+    await tg.answerCallbackQuery(token, callbackId);
+    await showSupport(token, telegramId);
+    return;
+  }
+  if (data === "menu:connect" || data === "menu:setup") {
+    await tg.answerCallbackQuery(token, callbackId);
+    await showConnect(token, telegramId, botUsername);
+    return;
+  }
+  if (data === "menu:add_channel") {
+    await tg.answerCallbackQuery(token, callbackId);
+    await showAddChannel(token, telegramId);
     return;
   }
 
@@ -546,10 +648,14 @@ async function verifyLatestChannel(
     return false;
   }
 
-  const me = await tg.getMe(token);
+  let botId = getBotId();
+  if (botId == null) {
+    const me = await tg.getMe(token);
+    botId = Number(me.id);
+  }
   let member: JsonObject;
   try {
-    member = await tg.getChatMember(token, Number(chatId), Number(me.id));
+    member = await tg.getChatMember(token, Number(chatId), botId);
   } catch (error) {
     await send(
       token,

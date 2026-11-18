@@ -2,8 +2,16 @@ import { botToken, echoEnabled, echoMarker, echoSuffix, env, telegramMode } from
 import * as botFlow from "./botFlow.js";
 import * as db from "./db.js";
 import { hub } from "./hub.js";
+import {
+  getBotId,
+  getBotSnapshot,
+  getBotUsername,
+  setBotIdentity,
+} from "./runtime.js";
 import * as store from "./store.js";
 import * as tg from "./tg.js";
+
+export { getBotId, getBotSnapshot, getBotUsername };
 
 export const pollStatus: Record<string, unknown> = {
   running: false,
@@ -17,17 +25,7 @@ export const pollStatus: Record<string, unknown> = {
   left_unauthorized: 0,
 };
 
-let botId: number | null = null;
-let botUsername = "Ind_ProtectionBot";
 let pollAbort: AbortController | null = null;
-
-export function getBotId() {
-  return botId;
-}
-
-export function getBotUsername() {
-  return botUsername;
-}
 
 function shouldEcho(item: any, id: number, verifiedIds: Set<number>) {
   if (!echoEnabled()) return false;
@@ -49,8 +47,8 @@ export async function handleUpdate(token: string, update: any) {
   pollStatus.echo_enabled = echoEnabled();
   const verifiedIds = await db.listVerifiedChannelIds();
   pollStatus.verified_channels = verifiedIds.size;
-  const id = botId!;
-  const username = botUsername;
+  const id = getBotId()!;
+  const username = getBotUsername();
 
   if (update.my_chat_member) {
     const result = await botFlow.handleMyChatMember(token, update, id);
@@ -102,9 +100,13 @@ async function bootBot() {
   await db.initDb();
   const token = botToken();
   const me = await tg.getMe(token);
-  botId = Number(me.id);
-  botUsername = me.username || "Ind_ProtectionBot";
+  setBotIdentity(Number(me.id), me.username || "Ind_ProtectionBot", me.first_name || "Ind Protection");
   await botFlow.registerBotCommands(token);
+  try {
+    pollStatus.verified_channels = (await db.listVerifiedChannelIds()).size;
+  } catch {
+    pollStatus.verified_channels = 0;
+  }
   return token;
 }
 
