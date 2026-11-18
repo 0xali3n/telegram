@@ -240,8 +240,11 @@ async function present(
 }
 
 async function state(telegramId: number) {
-  // Warm RAM once; after that home/status/clicks never wait on Supabase
-  await session.ensure(telegramId);
+  // Re-read Supabase so admin deletes / plan changes show up (RAM alone can be stale)
+  await session.refresh(telegramId);
+  if (!session.peek(telegramId)) {
+    await session.ensure(telegramId);
+  }
   return session.getBundle(telegramId);
 }
 
@@ -664,15 +667,19 @@ export async function handlePrivateMessage(
   const telegramId = Number(user.id);
   const text = String(message.text || "").trim();
   const userMsgId = message.message_id ? Number(message.message_id) : null;
-  // First message: one Supabase load. Later messages: RAM only.
+  // /start and home always re-sync from Supabase (catches deleted users)
+  const command = text.startsWith("/")
+    ? text.split(/\s+/, 1)[0].toLowerCase().split("@", 1)[0]
+    : "";
+
+  if (command === "/start" || command === "/home" || command === "/cancel") {
+    await session.refresh(telegramId);
+  }
+
   const row = await session.ensure(telegramId, {
     username: user.username,
     firstName: user.first_name,
   });
-
-  const command = text.startsWith("/")
-    ? text.split(/\s+/, 1)[0].toLowerCase().split("@", 1)[0]
-    : "";
 
   if (command === "/cancel") {
     session.setFlow(telegramId, "idle");
