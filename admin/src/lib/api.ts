@@ -11,9 +11,7 @@ export class ApiError extends Error {
 
 async function adminFetch(path: string, init: RequestInit = {}) {
   const token = await getAdminToken();
-  if (!token) {
-    throw new ApiError(401, "Not signed in");
-  }
+  if (!token) throw new ApiError(401, "Not signed in");
   const res = await fetch(`${apiBaseUrl()}${path}`, {
     ...init,
     headers: {
@@ -43,7 +41,6 @@ export async function fetchBot(): Promise<BotInfo> {
   return res.json();
 }
 
-/** Single round-trip for Overview (bot cache + stats + users). */
 export async function fetchOverview(): Promise<Overview> {
   return adminFetch("/admin/overview");
 }
@@ -66,6 +63,14 @@ export async function fetchIncoming(limit = 40) {
 
 export async function revokeChannel(chatId: number) {
   return adminFetch(`/admin/channels/${chatId}`, { method: "DELETE" });
+}
+
+export async function pauseChannel(chatId: number) {
+  return adminFetch(`/admin/channels/${chatId}/pause`, { method: "POST" });
+}
+
+export async function resumeChannel(chatId: number) {
+  return adminFetch(`/admin/channels/${chatId}/resume`, { method: "POST" });
 }
 
 export async function markUserPaid(telegramId: number) {

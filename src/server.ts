@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import express, { type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
 import * as auth from "./auth.js";
+import * as botFlow from "./botFlow.js";
 import { botToken, env, telegramMode } from "./config.js";
 import * as db from "./db.js";
 import { hub } from "./hub.js";
@@ -188,6 +189,7 @@ export function createApp() {
   app.get("/admin/overview", requireAdminMw, async (_req, res, next) => {
     try {
       const overview = await db.adminOverviewStats();
+      const pending_payments = await db.listPendingPayments();
       const snap = getBotSnapshot();
       res.json({
         ok: true,
@@ -196,7 +198,17 @@ export function createApp() {
         stats: overview.stats,
         users: overview.users,
         channels: overview.channels,
+        pending_payments,
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/admin/payments/pending", requireAdminMw, async (_req, res, next) => {
+    try {
+      const payments = await db.listPendingPayments();
+      res.json({ ok: true, count: payments.length, payments });
     } catch (err) {
       next(err);
     }
@@ -215,8 +227,43 @@ export function createApp() {
         return;
       }
       const sub = await db.markSubscriptionPaid(telegramId);
-      await db.setFlow(telegramId, "await_verify");
+      try {
+        await botFlow.notifyPaymentApproved(botToken(), telegramId, getBotUsername());
+      } catch (notifyErr: any) {
+        // Approval still succeeds even if Telegram DM fails
+        console.warn("notifyPaymentApproved failed", notifyErr?.message || notifyErr);
+      }
       res.json({ ok: true, subscription: sub, user: await db.getUser(telegramId) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/admin/channels/:chatId/pause", requireAdminMw, async (req, res, next) => {
+    try {
+      const chatId = Number(req.params.chatId);
+      const updated = await db.setChannelPaused(chatId, true);
+      if (!updated) {
+        res.status(404).json({ detail: "Channel not found" });
+        return;
+      }
+      pollStatus.verified_channels = (await db.listVerifiedChannelIds()).size;
+      res.json({ ok: true, channel: updated, paused: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/admin/channels/:chatId/resume", requireAdminMw, async (req, res, next) => {
+    try {
+      const chatId = Number(req.params.chatId);
+      const updated = await db.setChannelPaused(chatId, false);
+      if (!updated) {
+        res.status(404).json({ detail: "Channel not found" });
+        return;
+      }
+      pollStatus.verified_channels = (await db.listVerifiedChannelIds()).size;
+      res.json({ ok: true, channel: updated, paused: false });
     } catch (err) {
       next(err);
     }
@@ -234,6 +281,7 @@ export function createApp() {
       } catch (exc: any) {
         leave_error = String(exc?.message || exc);
       }
+      pollStatus.verified_channels = (await db.listVerifiedChannelIds()).size;
       res.json({ ok: true, revoked, left, leave_error });
     } catch (err) {
       next(err);

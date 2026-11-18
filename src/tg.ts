@@ -37,9 +37,46 @@ export async function sendMessage(
   return apiCall(token, "sendMessage", payload);
 }
 
-export async function answerCallbackQuery(token: string, id: string, text?: string) {
+export async function editMessageText(
+  token: string,
+  chatId: string | number,
+  messageId: number,
+  text: string,
+  opts: { reply_markup?: unknown; parse_mode?: string } = {}
+) {
+  const payload: Record<string, unknown> = {
+    chat_id: chatId,
+    message_id: messageId,
+    text: text.trim(),
+    disable_web_page_preview: true,
+  };
+  if (opts.reply_markup) payload.reply_markup = opts.reply_markup;
+  if (opts.parse_mode) payload.parse_mode = opts.parse_mode;
+  return apiCall(token, "editMessageText", payload);
+}
+
+export async function sendPhoto(
+  token: string,
+  chatId: string | number,
+  photo: string,
+  opts: { caption?: string; reply_markup?: unknown; parse_mode?: string } = {}
+) {
+  const payload: Record<string, unknown> = { chat_id: chatId, photo };
+  if (opts.caption) payload.caption = opts.caption;
+  if (opts.reply_markup) payload.reply_markup = opts.reply_markup;
+  if (opts.parse_mode) payload.parse_mode = opts.parse_mode;
+  return apiCall(token, "sendPhoto", payload);
+}
+
+export async function answerCallbackQuery(
+  token: string,
+  id: string,
+  text?: string,
+  showAlert = false
+) {
   const payload: Record<string, unknown> = { callback_query_id: id };
   if (text) payload.text = text;
+  if (showAlert) payload.show_alert = true;
   return apiCall(token, "answerCallbackQuery", payload);
 }
 

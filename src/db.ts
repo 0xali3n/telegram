@@ -156,6 +156,25 @@ export async function createSubscription(telegramId: number, planCode: string) {
   return telegramId;
 }
 
+/** User tapped “I’ve paid” — waiting for operator approval (not active yet). */
+export async function markPaymentSubmitted(telegramId: number) {
+  const user = await getUser(telegramId);
+  if (!user) return null;
+  if (!user.selected_plan) return null;
+  await getClient()
+    .from("users")
+    .update({
+      plan_status: "pending_payment",
+      payment_status: "pending",
+      payment_method: "usdt_trc20",
+      flow_state: "await_review",
+      updated_at: nowIso(),
+    })
+    .eq("telegram_id", telegramId);
+  return getUser(telegramId);
+}
+
+/** Operator confirms USDT received → plan goes live. */
 export async function markSubscriptionPaid(telegramId: number) {
   const user = await getUser(telegramId);
   if (!user) return null;
@@ -166,10 +185,42 @@ export async function markSubscriptionPaid(telegramId: number) {
       plan_status: "active",
       payment_status: "paid",
       paid_at: nowIso(),
+      flow_state: "await_verify",
       updated_at: nowIso(),
     })
     .eq("telegram_id", telegramId);
   return getActiveSubscription(telegramId);
+}
+
+export async function listPendingPayments() {
+  const { data } = await getClient()
+    .from("users")
+    .select(
+      "telegram_id,username,first_name,selected_plan,plan_status,payment_status,payment_amount,channel_username,channel_title,updated_at,created_at"
+    )
+    .eq("payment_status", "pending")
+    .order("updated_at", { ascending: false });
+  return data || [];
+}
+
+export async function setChannelPaused(chatId: number, paused: boolean) {
+  const target = await getChannelByChatId(chatId);
+  if (!target) return null;
+  const tid = Number(target.telegram_id);
+  const channels = channelsList(await getUser(tid));
+  let updated: any = null;
+  for (const ch of channels) {
+    if (ch.chat_id != null && Number(ch.chat_id) === chatId) {
+      ch.paused = paused;
+      if (paused && ch.status === "verified") ch.status = "paused";
+      if (!paused && ch.status === "paused") ch.status = "verified";
+      updated = ch;
+    }
+  }
+  if (!updated) return null;
+  await saveChannels(tid, channels);
+  updated.telegram_id = tid;
+  return updated;
 }
 
 export async function getActiveSubscription(telegramId: number) {
@@ -246,9 +297,16 @@ export async function listVerifiedChannelIds(): Promise<Set<number>> {
   const ids = new Set<number>();
   for (const user of data || []) {
     for (const ch of channelsList(user)) {
+      if (ch.paused) continue;
       if (ch.status === "verified" && ch.chat_id != null) ids.add(Number(ch.chat_id));
     }
-    if (user.channel_status === "verified" && user.channel_chat_id) {
+    if (
+      user.channel_status === "verified" &&
+      user.channel_chat_id &&
+      !channelsList(user).some(
+        (c) => Number(c.chat_id) === Number(user.channel_chat_id) && c.paused
+      )
+    ) {
       ids.add(Number(user.channel_chat_id));
     }
   }
@@ -304,9 +362,10 @@ export async function listAllChannels() {
         plan_status: user.plan_status,
         selected_plan: user.selected_plan,
         has_active_subscription: active,
+        paused: Boolean(ch.paused) || status === "paused",
         // Derived locally — avoids N+1 Supabase/Telegram calls per channel
         allowed_now:
-          status === "verified" && active && ch.chat_id != null
+          status === "verified" && active && !ch.paused && ch.chat_id != null
             ? true
             : status === "pending" && active,
       });
@@ -374,9 +433,10 @@ export async function adminOverviewStats() {
     stats: {
       customers: users.length,
       active_plans: users.filter((u) => u.plan_status === "active").length,
-      pending_payment: users.filter((u) => u.plan_status === "pending_payment").length,
-      verified_channels: channels.filter((c) => c.status === "verified").length,
+      pending_payment: users.filter((u) => u.payment_status === "pending").length,
+      verified_channels: channels.filter((c) => c.status === "verified" && !c.paused).length,
       pending_channels: channels.filter((c) => c.status === "pending").length,
+      paused_channels: channels.filter((c) => c.paused || c.status === "paused").length,
     },
   };
 }

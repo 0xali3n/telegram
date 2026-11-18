@@ -4,12 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useTransition } from "react";
 
-const NAV = [
-  { href: "/dashboard", label: "Overview" },
-  { href: "/users", label: "Customers" },
-  { href: "/channels", label: "Channels" },
-  { href: "/activity", label: "Activity" },
-];
+const NAV = [{ href: "/dashboard", label: "Console" }];
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -30,7 +25,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
               Ind Protection
             </p>
             <p className="text-[10px] uppercase tracking-[0.18em] text-[var(--muted)]">
-              Admin console
+              Operator console
             </p>
           </Link>
           <nav className="flex flex-wrap items-center gap-1">
@@ -57,6 +52,14 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 </Link>
               );
             })}
+            <a
+              href="http://127.0.0.1:8000/live"
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-md px-3 py-2 text-sm text-[var(--muted)] hover:bg-[var(--accent-soft)] hover:text-[var(--ink)]"
+            >
+              Live
+            </a>
             <button
               type="button"
               onClick={logout}

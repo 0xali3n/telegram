@@ -1,23 +1,26 @@
+import {
+  paymentNetworkLabel,
+  paymentQrUrl,
+  paymentTrc20Address,
+} from "./config.js";
 import * as db from "./db.js";
-import { getBotId } from "./runtime.js";
+import { getBotId, getBotUsername } from "./runtime.js";
 import * as tg from "./tg.js";
 
 type JsonObject = Record<string, any>;
-type InlineButton = { text: string; callback_data?: string; url?: string };
-type ReplyMarkup = { inline_keyboard: InlineButton[][] } | { remove_keyboard: true };
+type InlineButton = {
+  text: string;
+  callback_data?: string;
+  url?: string;
+  copy_text?: { text: string };
+};
+type ReplyMarkup = { inline_keyboard: InlineButton[][] };
 
 const CHANNEL_RE = /(?:https?:\/\/)?t\.me\/([A-Za-z0-9_]+)|@([A-Za-z0-9_]+)/;
 
 const BOT_COMMANDS = [
-  { command: "start", description: "Home" },
-  { command: "menu", description: "All options" },
-  { command: "plans", description: "Plans & pricing" },
-  { command: "connect", description: "Connect channel" },
-  { command: "status", description: "Automation status" },
-  { command: "profile", description: "Your account" },
-  { command: "help", description: "How it works" },
-  { command: "support", description: "Get help" },
-  { command: "cancel", description: "Cancel setup" },
+  { command: "start", description: "Open Ind Protection" },
+  { command: "cancel", description: "Cancel current step" },
 ];
 
 const CHANNEL_ADMIN_RIGHTS = [
@@ -38,16 +41,15 @@ const CHANNEL_ADMIN_RIGHTS = [
   "manage_direct_messages",
 ].join("+");
 
+/** Keep chat clean — delete previous bot UI messages per user. */
+const uiMsgs = new Map<number, number[]>();
+
 export async function registerBotCommands(token: string): Promise<void> {
   await tg.setMyCommands(token, BOT_COMMANDS);
 }
 
 function kb(rows: InlineButton[][]): ReplyMarkup {
   return { inline_keyboard: rows };
-}
-
-function removeKeyboard(): ReplyMarkup {
-  return { remove_keyboard: true };
 }
 
 function addUrl(botUsername: string): string {
@@ -57,70 +59,46 @@ function addUrl(botUsername: string): string {
 function plansKb(): ReplyMarkup {
   return kb(
     Object.entries(db.PLANS).map(([code, plan]) => [
-      { text: `${plan.name} · ${plan.price_label}`, callback_data: `plan:${code}` },
+      { text: `${plan.name}  ·  ${plan.price_label}`, callback_data: `plan:${code}` },
     ])
   );
 }
 
-function paymentKb(): ReplyMarkup {
+function homeGuestKb(): ReplyMarkup {
+  return kb([[{ text: "🛡 Get protection", callback_data: "flow:plans" }]]);
+}
+
+function homeLiveKb(): ReplyMarkup {
   return kb([
-    [{ text: "✅ I've paid", callback_data: "paid:confirm" }],
-    [{ text: "← Plans", callback_data: "menu:plans" }],
+    [
+      { text: "Status", callback_data: "flow:home" },
+      { text: "Profile", callback_data: "flow:profile" },
+    ],
+  ]);
+}
+
+function channelPromptKb(): ReplyMarkup {
+  return kb([[{ text: "Change plan", callback_data: "flow:plans" }]]);
+}
+
+function paymentKb(): ReplyMarkup {
+  const address = paymentTrc20Address();
+  return kb([
+    [{ text: "📋 Copy USDT address", copy_text: { text: address } }],
+    [{ text: "✅ I’ve paid — notify team", callback_data: "paid:submit" }],
+    [{ text: "Change plan", callback_data: "flow:plans" }],
   ]);
 }
 
 function connectKb(botUsername: string, showVerify = false): ReplyMarkup {
-  const rows: InlineButton[][] = [[{ text: "➕ Add me to channel", url: addUrl(botUsername) }]];
-  if (showVerify) rows.push([{ text: "Retry verify", callback_data: "verify:channel" }]);
+  const rows: InlineButton[][] = [[{ text: "➕ Add me to your channel", url: addUrl(botUsername) }]];
+  if (showVerify) rows.push([{ text: "Check connection", callback_data: "verify:channel" }]);
+  rows.push([{ text: "Home", callback_data: "flow:home" }]);
   return kb(rows);
 }
 
-function doneKb(): ReplyMarkup {
-  return kb([
-    [
-      { text: "Status", callback_data: "menu:status" },
-      { text: "Profile", callback_data: "menu:profile" },
-    ],
-  ]);
-}
-
-function menuKb(): ReplyMarkup {
-  return kb([
-    [
-      { text: "Home", callback_data: "menu:home" },
-      { text: "Status", callback_data: "menu:status" },
-    ],
-    [
-      { text: "Plans", callback_data: "menu:plans" },
-      { text: "Connect channel", callback_data: "menu:connect" },
-    ],
-    [
-      { text: "Profile", callback_data: "menu:profile" },
-      { text: "Add channel", callback_data: "menu:add_channel" },
-    ],
-    [
-      { text: "Help", callback_data: "menu:help" },
-      { text: "Support", callback_data: "menu:support" },
-    ],
-  ]);
-}
-
-function friendlyTgError(error: unknown): string {
-  const raw = String(error);
-  const low = raw.toLowerCase();
-  if (low.includes("member list is inaccessible")) {
-    return "Not an admin there yet. Tap Add me → leave all toggles ON.";
-  }
-  if (low.includes("chat not found")) {
-    return "Channel not found. Check @username and try again.";
-  }
-  if (low.includes("bot is not a member") || low.includes("not enough rights")) {
-    return "I'm not in that channel, or rights are missing.";
-  }
-  if (low.includes("error_code") || raw.includes("Telegram HTTP") || raw.trim().startsWith("{")) {
-    return "Couldn't check rights. Add me again with all toggles ON.";
-  }
-  return "Something went wrong. Tap Add me again.";
+function reviewKb(): ReplyMarkup {
+  return kb([[{ text: "Home", callback_data: "flow:home" }]]);
 }
 
 function parseChannelUsername(text: string): string | null {
@@ -128,12 +106,75 @@ function parseChannelUsername(text: string): string | null {
   return (match?.[1] || match?.[2] || "").toLowerCase() || null;
 }
 
+function friendlyTgError(error: unknown): string {
+  const raw = String(error);
+  const low = raw.toLowerCase();
+  if (low.includes("member list is inaccessible")) {
+    return "Not an admin there yet. Tap Add me — leave all toggles ON.";
+  }
+  if (low.includes("chat not found")) return "Channel not found. Check @username.";
+  if (low.includes("bot is not a member") || low.includes("not enough rights")) {
+    return "I’m not in that channel, or rights are missing.";
+  }
+  return "Couldn’t verify yet. Add me again with all toggles ON.";
+}
+
+async function remember(chatId: number, messageId?: number | null) {
+  if (messageId == null) return;
+  const list = uiMsgs.get(chatId) || [];
+  list.push(Number(messageId));
+  uiMsgs.set(chatId, list.slice(-8));
+}
+
+async function clearUi(token: string, chatId: number, alsoDelete?: number | null) {
+  const ids = [...(uiMsgs.get(chatId) || [])];
+  if (alsoDelete != null) ids.push(Number(alsoDelete));
+  uiMsgs.set(chatId, []);
+  await Promise.all(
+    [...new Set(ids)].map(async (id) => {
+      try {
+        await tg.deleteMessage(token, chatId, id);
+      } catch {
+        /* already gone */
+      }
+    })
+  );
+}
+
+async function present(
+  token: string,
+  chatId: number,
+  text: string,
+  replyMarkup?: ReplyMarkup,
+  opts: { replaceMessageId?: number | null; asPhoto?: boolean; photoUrl?: string } = {}
+) {
+  await clearUi(token, chatId, opts.replaceMessageId ?? null);
+
+  if (opts.asPhoto && opts.photoUrl) {
+    const msg = await tg.sendPhoto(token, chatId, opts.photoUrl, {
+      caption: text,
+      reply_markup: replyMarkup,
+      parse_mode: "HTML",
+    });
+    await remember(chatId, msg?.message_id);
+    return msg;
+  }
+
+  const msg = await tg.sendMessage(token, chatId, text, {
+    reply_markup: replyMarkup,
+    parse_mode: "HTML",
+  });
+  await remember(chatId, msg?.message_id);
+  return msg;
+}
+
 async function state(telegramId: number) {
   const bundle = await db.getUserBundle(telegramId);
   return {
     sub: bundle.sub,
     channels: bundle.channels,
-    verified: bundle.verified,
+    verified: bundle.verified.filter((c) => !c.paused && c.status === "verified"),
+    paused: bundle.channels.filter((c) => c.paused || c.status === "paused"),
     pending: bundle.pending,
     flow: bundle.flow,
     selectedPlan: bundle.selectedPlan,
@@ -141,452 +182,164 @@ async function state(telegramId: number) {
   };
 }
 
-async function send(
-  token: string,
-  chatId: number,
-  text: string,
-  replyMarkup?: ReplyMarkup,
-  html = true
-): Promise<void> {
-  await tg.sendMessage(token, chatId, text, {
-    reply_markup: replyMarkup,
-    parse_mode: html ? "HTML" : undefined,
-  });
+function introText(current: Awaited<ReturnType<typeof state>>): { text: string; markup: ReplyMarkup } {
+  const brand = `<b>Ind Protection</b>\nI protect and format your Telegram channel.\n\nYou draft → I publish a clean post with your tagline → the draft is removed.\nSports · news · analysis — no betting funnels.`;
+
+  if (current.verified.length && current.sub) {
+    const names = current.verified.map((c) => `@${c.username}`).join(", ");
+    return {
+      text: `${brand}\n\n🟢 <b>Active</b> on ${names}\nPost a short draft in the channel — I handle the rest.`,
+      markup: homeLiveKb(),
+    };
+  }
+
+  if (current.paused.length && current.sub) {
+    const names = current.paused.map((c) => `@${c.username}`).join(", ");
+    return {
+      text: `${brand}\n\n⏸ Automation paused on ${names}.\nAsk support to resume, or open Status.`,
+      markup: homeLiveKb(),
+    };
+  }
+
+  if (current.user.payment_status === "pending" || current.flow === "await_review") {
+    const plan = db.PLANS[current.selectedPlan || ""];
+    const ch = current.user.channel_username ? `@${current.user.channel_username}` : "your channel";
+    return {
+      text: `${brand}\n\n⏳ <b>Payment under review</b>\n${ch} · ${plan?.name || "Plan"} · ₹${current.user.payment_amount || plan?.price_amount || "—"}\nWe’ll unlock connect as soon as USDT is confirmed.`,
+      markup: reviewKb(),
+    };
+  }
+
+  if (current.sub && current.pending.length) {
+    return {
+      text: `${brand}\n\n🟡 Plan active — connect <b>@${current.pending[0].username}</b>\nAdd me with all admin toggles ON.`,
+      markup: connectKb(getBotUsername(), true),
+    };
+  }
+
+  if (current.sub && !current.channels.length) {
+    return {
+      text: `${brand}\n\n🟡 Plan active — send your channel\n<code>@mychannel</code> or t.me link`,
+      markup: channelPromptKb(),
+    };
+  }
+
+  if (current.flow === "await_channel") {
+    const plan = db.PLANS[current.selectedPlan || ""];
+    return {
+      text: `${brand}\n\n📦 <b>${plan?.name || "Plan"}</b> selected\nSend your channel link:\n<code>@mychannel</code>`,
+      markup: channelPromptKb(),
+    };
+  }
+
+  if (current.flow === "await_payment") {
+    const plan = db.PLANS[current.selectedPlan || ""];
+    return {
+      text: `${brand}\n\n💳 Finish payment for <b>${plan?.name || "plan"}</b> to unlock protection.`,
+      markup: kb([[{ text: "Open payment", callback_data: "flow:pay" }]]),
+    };
+  }
+
+  return {
+    text: `${brand}\n\nYou don’t have an active plan yet.\nChoose a plan to protect your channel:`,
+    markup: plansKb(),
+  };
 }
 
 async function showHome(
   token: string,
   telegramId: number,
-  botUsername: string,
-  clearReplyKeyboard = false
+  replaceMessageId?: number | null
 ): Promise<void> {
   const current = await state(telegramId);
-
-  const out = async (text: string, replyMarkup?: ReplyMarkup): Promise<void> => {
-    if (clearReplyKeyboard) {
-      await tg.sendMessage(token, telegramId, text, {
-        reply_markup: removeKeyboard(),
-        parse_mode: "HTML",
-      });
-      if (replyMarkup) {
-        await tg.sendMessage(token, telegramId, "↓", { reply_markup: replyMarkup });
-      }
-      return;
-    }
-    await send(token, telegramId, text, replyMarkup);
-  };
-
-  if (current.verified.length && current.sub) {
-    const names = current.verified
-      .slice(0, 3)
-      .map((channel) => `@${channel.username}`)
-      .join(", ");
-    await out(
-      `<b>Ind Protection</b> 🟢\nLive on ${names}\nPost a short draft in the channel — I handle the rest.`,
-      doneKb()
-    );
-    return;
-  }
-
-  if (current.sub && current.pending.length) {
-    const username = current.pending[0].username;
-    await out(
-      `<b>Connect @${username}</b>\nTap below → leave <b>all</b> admin toggles ON.\nI’ll finish automatically.`,
-      connectKb(botUsername)
-    );
-    return;
-  }
-
-  if (current.sub && !current.channels.length) {
-    await out("<b>Send your channel</b>\n<code>@mychannel</code> or t.me link");
-    return;
-  }
-
-  if (current.flow === "await_payment") {
-    const plan = db.PLANS[current.selectedPlan || ""];
-    await out(
-      `<b>${plan?.name || "Plan"}</b> · ${plan?.price_label || ""}\nPay, then tap I’ve paid.`,
-      paymentKb()
-    );
-    return;
-  }
-
-  if (current.flow === "await_channel") {
-    const plan = db.PLANS[current.selectedPlan || ""];
-    await out(
-      `<b>${plan?.name || "Plan"}</b>\nSend channel: <code>@mychannel</code>`,
-      kb([[{ text: "← Plans", callback_data: "menu:plans" }]])
-    );
-    return;
-  }
-
-  await out(
-    "<b>Ind Protection</b>\nDraft in channel → clean post + tagline → draft removed.\n\nPick a plan:",
-    plansKb()
-  );
+  const screen = introText(current);
+  await present(token, telegramId, screen.text, screen.markup, { replaceMessageId });
 }
 
-async function showMenu(token: string, telegramId: number): Promise<void> {
-  await send(
-    token,
-    telegramId,
-    "<b>Menu</b>\nPick an option below.",
-    menuKb()
-  );
-}
-
-async function showPlans(token: string, telegramId: number): Promise<void> {
-  await send(
-    token,
-    telegramId,
-    "<b>Plans</b>\nSports / news / analysis only — no betting funnels.\nChoose one:",
-    plansKb()
-  );
-}
-
-async function showProfile(token: string, telegramId: number): Promise<void> {
-  await send(token, telegramId, await db.profileSummary(telegramId), doneKb(), false);
-}
-
-async function showStatus(
+async function showPlans(
   token: string,
   telegramId: number,
-  botUsername: string
+  replaceMessageId?: number | null
+): Promise<void> {
+  await present(
+    token,
+    telegramId,
+    `<b>Choose your plan</b>\nOne clean flow. Protect your channel in minutes.\n\nTap a plan:`,
+    plansKb(),
+    { replaceMessageId }
+  );
+}
+
+async function showProfile(
+  token: string,
+  telegramId: number,
+  replaceMessageId?: number | null
+): Promise<void> {
+  await present(token, telegramId, await db.profileSummary(telegramId), homeLiveKb(), {
+    replaceMessageId,
+  });
+}
+
+async function showPayment(
+  token: string,
+  telegramId: number,
+  replaceMessageId?: number | null
 ): Promise<void> {
   const current = await state(telegramId);
-  let automation = "🔴 OFF";
-  if (current.verified.length && current.sub) automation = "🟢 ON";
-  else if (current.sub && current.pending.length) automation = "🟡 Add me to channel";
-  else if (current.sub) automation = "🟡 Need channel";
-
-  const plan = current.sub ? db.PLANS[current.sub.plan_code]?.name || "—" : "—";
-  const lines = [`<b>Status</b> ${automation}`, `Plan: ${plan}`];
-  for (const channel of current.verified) lines.push(`• @${channel.username} live`);
-  for (const channel of current.pending) lines.push(`• @${channel.username} pending`);
-  if (!current.channels.length) lines.push("• no channels yet");
-
-  if (current.pending.length && current.sub) {
-    await send(token, telegramId, lines.join("\n"), connectKb(botUsername, true));
+  const plan = db.PLANS[current.selectedPlan || ""];
+  const channel =
+    current.user.channel_username ||
+    current.pending[0]?.username ||
+    current.channels[0]?.username;
+  if (!plan || !channel) {
+    await showPlans(token, telegramId, replaceMessageId);
     return;
   }
-  await send(token, telegramId, lines.join("\n"), doneKb());
+
+  const address = paymentTrc20Address();
+  const network = paymentNetworkLabel();
+  const caption = [
+    `<b>Payment locked</b>`,
+    `@${channel}  ·  ${plan.name}  ·  <b>₹${plan.price_amount}</b>`,
+    ``,
+    `Send <b>${network}</b> (amount matching ₹${plan.price_amount}) to:`,
+    `<code>${address}</code>`,
+    ``,
+    `1. Scan QR or copy address`,
+    `2. Pay from your wallet`,
+    `3. Tap <b>I’ve paid</b> — our team confirms & unlocks`,
+  ].join("\n");
+
+  try {
+    await present(token, telegramId, caption, paymentKb(), {
+      replaceMessageId,
+      asPhoto: true,
+      photoUrl: paymentQrUrl(),
+    });
+  } catch {
+    await present(token, telegramId, caption, paymentKb(), { replaceMessageId });
+  }
 }
 
 async function showConnect(
   token: string,
   telegramId: number,
-  botUsername: string
+  botUsername: string,
+  replaceMessageId?: number | null
 ): Promise<void> {
   const current = await state(telegramId);
   if (!current.sub) {
-    await send(
-      token,
-      telegramId,
-      "No active plan yet. Pick a plan first, then connect your channel.",
-      plansKb()
-    );
+    await showHome(token, telegramId, replaceMessageId);
     return;
   }
-  if (current.pending.length) {
-    const username = current.pending[0].username;
-    await send(
-      token,
-      telegramId,
-      `<b>Connect @${username}</b>\nTap below → leave <b>all</b> admin toggles ON.\nI’ll finish automatically.`,
-      connectKb(botUsername, true)
-    );
-    return;
-  }
-  if (current.verified.length) {
-    await send(
-      token,
-      telegramId,
-      `<b>Already live</b> on ${current.verified.map((c) => `@${c.username}`).join(", ")}.\nUse Add channel to link another.`,
-      doneKb()
-    );
-    return;
-  }
-  await send(
+  const username = current.pending[0]?.username || current.user.channel_username;
+  await present(
     token,
     telegramId,
-    "<b>Send your channel</b>\n<code>@mychannel</code> or t.me link",
-    kb([[{ text: "← Menu", callback_data: "menu:open" }]])
+    `<b>Last step</b>\nAdd me to ${username ? `@${username}` : "your channel"} with <b>all admin toggles ON</b>.\nI’ll connect automatically.`,
+    connectKb(botUsername, true),
+    { replaceMessageId }
   );
-  await db.setFlow(telegramId, "await_channel", current.selectedPlan);
-}
-
-async function showAddChannel(token: string, telegramId: number): Promise<void> {
-  const current = await state(telegramId);
-  if (!current.sub) {
-    await send(token, telegramId, "Activate a plan before adding channels.", plansKb());
-    return;
-  }
-  const plan = db.PLANS[current.sub.plan_code || ""] || db.PLANS[current.selectedPlan || ""];
-  const max = plan?.max_channels || 1;
-  const used = current.channels.filter((c) => c.status !== "revoked").length;
-  if (used >= max) {
-    await send(
-      token,
-      telegramId,
-      `<b>Channel limit</b>\nPlan allows ${max}. Upgrade for more.`,
-      plansKb()
-    );
-    return;
-  }
-  await db.setFlow(telegramId, "await_channel", current.selectedPlan);
-  await send(
-    token,
-    telegramId,
-    `<b>Add channel</b> (${used}/${max})\nSend <code>@mychannel</code> or t.me link`,
-    kb([[{ text: "← Menu", callback_data: "menu:open" }]])
-  );
-}
-
-async function showHelp(token: string, telegramId: number): Promise<void> {
-  await send(
-    token,
-    telegramId,
-    "<b>How it works</b>\n1. Pick a plan → send @channel\n2. Confirm payment (I’ve paid)\n3. Add me with all admin toggles ON — auto-connects\n4. Post a short draft in the channel — I rewrite + remove the draft\n\nCommands: /start /menu /status /profile /cancel",
-    menuKb()
-  );
-}
-
-async function showSupport(token: string, telegramId: number): Promise<void> {
-  await send(
-    token,
-    telegramId,
-    "<b>Support</b>\n• Re-add me with every toggle ON\n• Use Retry verify after fixing rights\n• Message the operator with your @username + channel\n\nSports / news / analysis only — no betting.",
-    menuKb()
-  );
-}
-
-export async function handlePrivateMessage(
-  token: string,
-  message: JsonObject,
-  botUsername: string
-): Promise<void> {
-  const chat = message.chat || {};
-  if (chat.type !== "private") return;
-
-  const user = message.from || {};
-  const telegramId = Number(user.id);
-  const text = String(message.text || "").trim();
-  await db.upsertUser(telegramId, user.username, user.first_name);
-  const row = await db.getUser(telegramId);
-
-  let command = text.startsWith("/") ? text.split(/\s+/, 1)[0].toLowerCase().split("@", 1)[0] : text;
-  const legacy: Record<string, string> = {
-    "🏠 Home": "/home",
-    "📦 Plans": "/plans",
-    "👤 Profile": "/profile",
-    "📊 Status": "/status",
-    "❓ Help": "/help",
-    "💬 Support": "/support",
-    "❌ Cancel": "/cancel",
-  };
-  if (legacy[text]) command = legacy[text];
-
-  if (command === "/start" || command === "/home") {
-    await showHome(token, telegramId, botUsername, command === "/start");
-    return;
-  }
-  if (command === "/menu") {
-    await showMenu(token, telegramId);
-    return;
-  }
-  if (command === "/plans") {
-    await showPlans(token, telegramId);
-    return;
-  }
-  if (command === "/profile") {
-    await showProfile(token, telegramId);
-    return;
-  }
-  if (command === "/status") {
-    await showStatus(token, telegramId, botUsername);
-    return;
-  }
-  if (command === "/help") {
-    await showHelp(token, telegramId);
-    return;
-  }
-  if (command === "/support") {
-    await showSupport(token, telegramId);
-    return;
-  }
-  if (command === "/connect") {
-    await showConnect(token, telegramId, botUsername);
-    return;
-  }
-  if (command === "/cancel") {
-    await db.setFlow(telegramId, "idle");
-    await send(token, telegramId, "Cancelled.", undefined, false);
-    await showHome(token, telegramId, botUsername);
-    return;
-  }
-  if (command === "/setup") {
-    await showHome(token, telegramId, botUsername);
-    return;
-  }
-
-  if (row?.flow_state === "await_channel") {
-    const username = parseChannelUsername(text);
-    if (!username) {
-      await send(token, telegramId, "Send <code>@channel</code> or a t.me link.\n/cancel to stop.");
-      return;
-    }
-
-    const planCode = row.selected_plan;
-    const plan = db.PLANS[planCode || ""];
-    if (!plan) {
-      await showPlans(token, telegramId);
-      return;
-    }
-
-    const channels = await db.listChannels(telegramId);
-    const verifiedCount = channels.filter((channel) => channel.status === "verified").length;
-    if (verifiedCount >= plan.max_channels) {
-      await send(
-        token,
-        telegramId,
-        `Plan allows ${plan.max_channels} channel(s). Upgrade:`,
-        plansKb()
-      );
-      return;
-    }
-
-    await db.addChannel(telegramId, username);
-    await db.createSubscription(telegramId, planCode);
-    await db.setFlow(telegramId, "await_payment");
-    await send(
-      token,
-      telegramId,
-      `<b>@${username}</b> · ${plan.name} · ${plan.price_label}\nPay, then tap I’ve paid.`,
-      paymentKb()
-    );
-    return;
-  }
-
-  const current = await state(telegramId);
-  if (current.sub && current.pending.length) {
-    await send(
-      token,
-      telegramId,
-      `Connect @${current.pending[0].username} — one tap:`,
-      connectKb(botUsername)
-    );
-    return;
-  }
-  if (current.flow === "await_payment") {
-    await send(token, telegramId, "Tap I’ve paid when ready.", paymentKb());
-    return;
-  }
-  await send(token, telegramId, "Send /start", undefined, false);
-}
-
-export async function handleCallback(
-  token: string,
-  callback: JsonObject,
-  botUsername: string
-): Promise<void> {
-  const data = String(callback.data || "").trim();
-  const callbackId = String(callback.id);
-  const user = callback.from || {};
-  const telegramId = Number(user.id);
-
-  await db.upsertUser(telegramId, user.username, user.first_name);
-
-  if (data === "menu:open") {
-    await tg.answerCallbackQuery(token, callbackId);
-    await showMenu(token, telegramId);
-    return;
-  }
-  if (data === "menu:home" || data === "menu:cancel") {
-    if (data === "menu:cancel") await db.setFlow(telegramId, "idle");
-    await tg.answerCallbackQuery(token, callbackId);
-    await showHome(token, telegramId, botUsername);
-    return;
-  }
-
-  if (data === "menu:plans") {
-    await tg.answerCallbackQuery(token, callbackId);
-    await showPlans(token, telegramId);
-    return;
-  }
-  if (data === "menu:profile") {
-    await tg.answerCallbackQuery(token, callbackId);
-    await showProfile(token, telegramId);
-    return;
-  }
-  if (data === "menu:status") {
-    await tg.answerCallbackQuery(token, callbackId);
-    await showStatus(token, telegramId, botUsername);
-    return;
-  }
-  if (data === "menu:help") {
-    await tg.answerCallbackQuery(token, callbackId);
-    await showHelp(token, telegramId);
-    return;
-  }
-  if (data === "menu:support") {
-    await tg.answerCallbackQuery(token, callbackId);
-    await showSupport(token, telegramId);
-    return;
-  }
-  if (data === "menu:connect" || data === "menu:setup") {
-    await tg.answerCallbackQuery(token, callbackId);
-    await showConnect(token, telegramId, botUsername);
-    return;
-  }
-  if (data === "menu:add_channel") {
-    await tg.answerCallbackQuery(token, callbackId);
-    await showAddChannel(token, telegramId);
-    return;
-  }
-
-  if (data.startsWith("plan:")) {
-    const planCode = data.split(":", 2)[1];
-    const plan = db.PLANS[planCode];
-    await tg.answerCallbackQuery(token, callbackId, plan?.name);
-    if (!plan) {
-      await showPlans(token, telegramId);
-      return;
-    }
-    await db.setFlow(telegramId, "await_channel", planCode);
-    await send(
-      token,
-      telegramId,
-      `<b>${plan.name}</b> · ${plan.price_label}\nSend your channel:\n<code>@mychannel</code>`,
-      kb([[{ text: "← Plans", callback_data: "menu:plans" }]])
-    );
-    return;
-  }
-
-  if (data === "paid:confirm") {
-    const sub = await db.markSubscriptionPaid(telegramId);
-    await db.setFlow(telegramId, "await_verify");
-    if (!sub) {
-      await tg.answerCallbackQuery(token, callbackId, "Pick a plan first");
-      await showPlans(token, telegramId);
-      return;
-    }
-    await tg.answerCallbackQuery(token, callbackId, "Payment noted");
-    const plan = db.PLANS[sub.plan_code];
-    await send(
-      token,
-      telegramId,
-      `Paid · <b>${plan?.name || sub.plan_code}</b>\nLast step — add me (all toggles ON). I’ll connect automatically.`,
-      connectKb(botUsername)
-    );
-    return;
-  }
-
-  if (data === "verify:channel") {
-    await tg.answerCallbackQuery(token, callbackId, "Checking…");
-    await verifyLatestChannel(token, telegramId, botUsername);
-    return;
-  }
-  await tg.answerCallbackQuery(token, callbackId);
 }
 
 function rightsOk(member: JsonObject): [boolean, boolean, string] {
@@ -611,19 +364,20 @@ async function verifyLatestChannel(
   const channels = await db.listChannels(telegramId);
   let target =
     channels.find((channel) => channel.status === "pending") ||
-    channels.find((channel) => channel.status !== "verified") ||
+    channels.find((channel) => channel.status !== "verified" && channel.status !== "paused") ||
     channels[0];
 
   if (options.preferUsername) {
     const preferred = options.preferUsername.toLowerCase();
     target =
-      channels.find((channel) => String(channel.username || "").toLowerCase() === preferred) || target;
+      channels.find((channel) => String(channel.username || "").toLowerCase() === preferred) ||
+      target;
   }
   if (!target && options.preferUsername) {
     target = { username: options.preferUsername.replace(/^@/, "").toLowerCase() };
   }
   if (!target) {
-    await send(token, telegramId, "No channel on file. Pick a plan first.", plansKb());
+    await present(token, telegramId, "No channel on file yet.", homeGuestKb());
     return false;
   }
 
@@ -639,12 +393,7 @@ async function verifyLatestChannel(
     title = chat.title || title;
     username = String(chat.username || username || "").toLowerCase();
   } catch (error) {
-    await send(
-      token,
-      telegramId,
-      friendlyTgError(error),
-      connectKb(botUsername, true)
-    );
+    await present(token, telegramId, friendlyTgError(error), connectKb(botUsername, true));
     return false;
   }
 
@@ -653,22 +402,18 @@ async function verifyLatestChannel(
     const me = await tg.getMe(token);
     botId = Number(me.id);
   }
+
   let member: JsonObject;
   try {
     member = await tg.getChatMember(token, Number(chatId), botId);
   } catch (error) {
-    await send(
-      token,
-      telegramId,
-      friendlyTgError(error),
-      connectKb(botUsername, true)
-    );
+    await present(token, telegramId, friendlyTgError(error), connectKb(botUsername, true));
     return false;
   }
 
   const [canPost, canDelete, status] = rightsOk(member);
   if (status !== "administrator" && status !== "creator") {
-    await send(
+    await present(
       token,
       telegramId,
       `Need admin on @${username}. Tap Add me — all toggles ON.`,
@@ -677,10 +422,10 @@ async function verifyLatestChannel(
     return false;
   }
   if (!canPost || !canDelete) {
-    await send(
+    await present(
       token,
       telegramId,
-      `Need Post + Delete on @${username}. Fix rights, then Retry verify.`,
+      `Need Post + Delete on @${username}. Fix rights, then Check connection.`,
       connectKb(botUsername, true)
     );
     return false;
@@ -691,13 +436,199 @@ async function verifyLatestChannel(
   }
   await db.markChannelVerified(telegramId, username, Number(chatId), title);
   await db.setFlow(telegramId, "idle");
-  await send(
+  await present(
     token,
     telegramId,
-    `✅ <b>@${username}</b> connected\nAutomation ON — post a short draft in the channel.`,
-    doneKb()
+    `✅ <b>@${username}</b> connected\nAutomation is ON — post a short draft in the channel.`,
+    homeLiveKb()
   );
   return true;
+}
+
+/** Notify customer after operator approves payment. */
+export async function notifyPaymentApproved(
+  token: string,
+  telegramId: number,
+  botUsername: string
+): Promise<void> {
+  const current = await state(telegramId);
+  const plan = db.PLANS[current.selectedPlan || ""];
+  await present(
+    token,
+    telegramId,
+    `✅ <b>Payment confirmed</b>\n${plan?.name || "Plan"} is active.\n\nAdd me to your channel with all admin toggles ON.`,
+    connectKb(botUsername, true)
+  );
+}
+
+export async function handlePrivateMessage(
+  token: string,
+  message: JsonObject,
+  botUsername: string
+): Promise<void> {
+  const chat = message.chat || {};
+  if (chat.type !== "private") return;
+
+  const user = message.from || {};
+  const telegramId = Number(user.id);
+  const text = String(message.text || "").trim();
+  const userMsgId = message.message_id ? Number(message.message_id) : null;
+  await db.upsertUser(telegramId, user.username, user.first_name);
+  const row = await db.getUser(telegramId);
+
+  const command = text.startsWith("/")
+    ? text.split(/\s+/, 1)[0].toLowerCase().split("@", 1)[0]
+    : "";
+
+  if (command === "/cancel") {
+    await db.setFlow(telegramId, "idle");
+    await showHome(token, telegramId);
+    return;
+  }
+
+  if (command === "/start" || command === "/home") {
+    await showHome(token, telegramId);
+    return;
+  }
+
+  // Mid-flow: collecting channel
+  if (row?.flow_state === "await_channel") {
+    const username = parseChannelUsername(text);
+    if (!username) {
+      await present(
+        token,
+        telegramId,
+        "Send a channel as <code>@name</code> or t.me link.\nOr /cancel",
+        channelPromptKb()
+      );
+      return;
+    }
+
+    const planCode = row.selected_plan;
+    const plan = db.PLANS[planCode || ""];
+    if (!plan) {
+      await showPlans(token, telegramId);
+      return;
+    }
+
+    const channels = await db.listChannels(telegramId);
+    const used = channels.filter((c) => c.status === "verified" || c.status === "pending").length;
+    if (used >= plan.max_channels && !channels.some((c) => c.username === username)) {
+      await present(
+        token,
+        telegramId,
+        `This plan allows ${plan.max_channels} channel(s). Pick another plan:`,
+        plansKb()
+      );
+      return;
+    }
+
+    await db.addChannel(telegramId, username);
+    await db.createSubscription(telegramId, planCode);
+    await db.setFlow(telegramId, "await_payment");
+
+    // Remove customer's channel message too when possible
+    if (userMsgId) {
+      try {
+        await tg.deleteMessage(token, telegramId, userMsgId);
+      } catch {
+        /* ignore */
+      }
+    }
+    await showPayment(token, telegramId);
+    return;
+  }
+
+  // Anything else → brand home (no spammy “send /start”)
+  await showHome(token, telegramId);
+}
+
+export async function handleCallback(
+  token: string,
+  callback: JsonObject,
+  botUsername: string
+): Promise<void> {
+  const data = String(callback.data || "").trim();
+  const callbackId = String(callback.id);
+  const user = callback.from || {};
+  const telegramId = Number(user.id);
+  const msgId = callback.message?.message_id ? Number(callback.message.message_id) : null;
+
+  await db.upsertUser(telegramId, user.username, user.first_name);
+
+  if (data === "flow:home" || data === "menu:home") {
+    await tg.answerCallbackQuery(token, callbackId);
+    await showHome(token, telegramId, msgId);
+    return;
+  }
+  if (data === "flow:plans" || data === "menu:plans" || data === "flow:get") {
+    await tg.answerCallbackQuery(token, callbackId);
+    await showPlans(token, telegramId, msgId);
+    return;
+  }
+  if (data === "flow:profile" || data === "menu:profile") {
+    await tg.answerCallbackQuery(token, callbackId);
+    await showProfile(token, telegramId, msgId);
+    return;
+  }
+  if (data === "flow:pay") {
+    await tg.answerCallbackQuery(token, callbackId);
+    await showPayment(token, telegramId, msgId);
+    return;
+  }
+  if (data === "flow:connect" || data === "menu:connect") {
+    await tg.answerCallbackQuery(token, callbackId);
+    await showConnect(token, telegramId, botUsername, msgId);
+    return;
+  }
+
+  if (data.startsWith("plan:")) {
+    const planCode = data.split(":", 2)[1];
+    const plan = db.PLANS[planCode];
+    if (!plan) {
+      await tg.answerCallbackQuery(token, callbackId, "Unknown plan", true);
+      await showPlans(token, telegramId, msgId);
+      return;
+    }
+    await tg.answerCallbackQuery(token, callbackId, plan.name);
+    await db.setFlow(telegramId, "await_channel", planCode);
+    await present(
+      token,
+      telegramId,
+      `✨ <b>${plan.name}</b>\n${plan.price_label}\n\nSend your channel link now:\n<code>@mychannel</code>\nor t.me/yourchannel`,
+      channelPromptKb(),
+      { replaceMessageId: msgId }
+    );
+    return;
+  }
+
+  if (data === "paid:submit" || data === "paid:confirm") {
+    const userRow = await db.markPaymentSubmitted(telegramId);
+    if (!userRow) {
+      await tg.answerCallbackQuery(token, callbackId, "Pick a plan first", true);
+      await showPlans(token, telegramId, msgId);
+      return;
+    }
+    await tg.answerCallbackQuery(token, callbackId, "Sent to our team");
+    const plan = db.PLANS[userRow.selected_plan || ""];
+    await present(
+      token,
+      telegramId,
+      `⏳ <b>Payment submitted</b>\n${plan?.name || "Plan"} · ₹${userRow.payment_amount || plan?.price_amount || "—"}\n\nOur team will verify the USDT transfer and unlock your account.\nYou’ll get a message here when it’s approved.`,
+      reviewKb(),
+      { replaceMessageId: msgId }
+    );
+    return;
+  }
+
+  if (data === "verify:channel") {
+    await tg.answerCallbackQuery(token, callbackId, "Checking…");
+    await clearUi(token, telegramId, msgId);
+    await verifyLatestChannel(token, telegramId, botUsername);
+    return;
+  }
+
+  await tg.answerCallbackQuery(token, callbackId);
 }
 
 export async function handleMyChatMember(
@@ -724,8 +655,7 @@ export async function handleMyChatMember(
   const chatId = Number(chat.id);
   const username = chat.username as string | undefined;
   const title = chat.title || username || String(chatId);
-  const me = await tg.getMe(token);
-  const botUsername = me.username || "Ind_ProtectionBot";
+  const botUsername = getBotUsername();
 
   if (await db.isChannelAllowed(chatId, username)) {
     const adder = myChatMember.from || {};
@@ -741,15 +671,14 @@ export async function handleMyChatMember(
         });
       } else {
         try {
-          await send(
+          await present(
             token,
             Number(adderId),
-            `Added to ${username ? `@${username}` : title}, but Post/Delete is off. Turn them ON, then Retry verify.`,
-            connectKb(botUsername, true),
-            false
+            `Added to ${username ? `@${username}` : title}, but Post/Delete is off. Turn them ON, then Check connection.`,
+            connectKb(botUsername, true)
           );
         } catch {
-          // The user may have never opened a private chat with the bot.
+          /* no DM yet */
         }
       }
     }
@@ -768,15 +697,14 @@ export async function handleMyChatMember(
   const adderId = myChatMember.from?.id;
   if (adderId) {
     try {
-      await send(
+      await present(
         token,
         Number(adderId),
-        `Left ${username ? `@${username}` : title} — no active plan.\n/start to subscribe.`,
-        undefined,
-        false
+        `Left ${username ? `@${username}` : title} — no active approved plan.\nTap below to get protection.`,
+        homeGuestKb()
       );
     } catch {
-      // The user may have never opened a private chat with the bot.
+      /* no DM yet */
     }
   }
   return {

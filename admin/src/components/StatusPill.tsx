@@ -28,7 +28,7 @@ export function planTone(status?: string | null) {
 
 export function channelTone(status?: string | null) {
   if (status === "verified") return "ok" as const;
-  if (status === "pending") return "warn" as const;
+  if (status === "pending" || status === "paused") return "warn" as const;
   if (status === "revoked") return "danger" as const;
   return "neutral" as const;
 }
