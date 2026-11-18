@@ -1,9 +1,4 @@
-import {
-  rewriteDraftDetailed,
-  aiEnabled,
-  openaiModel,
-  PolicyBlockedError,
-} from "./ai.js";
+import { rewriteDraftDetailed, aiEnabled, openaiModel } from "./ai.js";
 import { botToken, echoEnabled, echoMarker, echoSuffix, env, telegramMode } from "./config.js";
 import * as botFlow from "./botFlow.js";
 import * as db from "./db.js";
@@ -46,32 +41,24 @@ function shouldEcho(item: any, id: number, verifiedIds: Set<number>) {
   return true;
 }
 
-type EchoBuild =
-  | { ok: true; text: string }
-  | { ok: false; blocked: true; reasons: string[] };
-
-async function buildEchoText(item: any): Promise<EchoBuild> {
+async function buildEchoText(item: any): Promise<string> {
   const raw = (item.text || "").trim();
-  if (!aiEnabled()) {
-    return { ok: true, text: (raw + echoSuffix()).trim() };
-  }
+  if (!aiEnabled()) return (raw + echoSuffix()).trim();
   try {
     const result = await rewriteDraftDetailed(raw);
     pollStatus.ai_rewrites = Number(pollStatus.ai_rewrites || 0) + 1;
     if (result.ragHits) {
       pollStatus.ai_rag_hits = Number(pollStatus.ai_rag_hits || 0) + result.ragHits;
     }
-    return { ok: true, text: (result.text + echoSuffix()).trim() };
-  } catch (err: any) {
-    if (err instanceof PolicyBlockedError) {
-      pollStatus.ai_blocked = Number(pollStatus.ai_blocked || 0) + 1;
-      pollStatus.last_error = `ai blocked: ${err.reasons.join(",") || err.message}`;
-      return { ok: false, blocked: true, reasons: err.reasons };
+    if (result.sanitized) {
+      pollStatus.ai_sanitized = Number(pollStatus.ai_sanitized || 0) + 1;
     }
+    return (result.text + echoSuffix()).trim();
+  } catch (err: any) {
     // Fail open — still post original draft if AI is down
     pollStatus.last_error = `ai rewrite: ${err?.message || err}`;
     pollStatus.ai_errors = Number(pollStatus.ai_errors || 0) + 1;
-    return { ok: true, text: (raw + echoSuffix()).trim() };
+    return (raw + echoSuffix()).trim();
   }
 }
 
@@ -166,12 +153,8 @@ export async function handleUpdate(token: string, update: any) {
   // Only channel posts need the verified-id list (echo)
   const verifiedIds = await verifiedChannelIds();
   if (shouldEcho(item, id, verifiedIds)) {
-    const built = await buildEchoText(item);
-    if (!built.ok) {
-      // Leave original draft so the owner sees it was not republished
-      return;
-    }
-    await tg.sendMessage(token, item.chat_id, built.text);
+    const out = await buildEchoText(item);
+    await tg.sendMessage(token, item.chat_id, out);
     try {
       await tg.deleteMessage(token, item.chat_id, Number(item.message_id));
       pollStatus.deleted = Number(pollStatus.deleted || 0) + 1;
