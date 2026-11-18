@@ -121,9 +121,9 @@ async function remember(chatId: number, messageId?: number | null) {
   uiMsgs.set(chatId, list.slice(-8));
 }
 
-function queueDelete(token: string, chatId: number, ids: number[]) {
+function deleteUiSoon(token: string, chatId: number, ids: number[]) {
   // Don't block the next send on delete latency
-  void Promise.all(
+  Promise.all(
     [...new Set(ids)].map(async (id) => {
       try {
         await tg.deleteMessage(token, chatId, id);
@@ -131,7 +131,7 @@ function queueDelete(token: string, chatId: number, ids: number[]) {
         /* already gone */
       }
     })
-  );
+  ).catch(() => undefined);
 }
 
 function takeUiIds(chatId: number, alsoDelete?: number | null) {
@@ -169,7 +169,7 @@ async function present(
   }
 
   await remember(chatId, msg?.message_id);
-  voidDelete(token, chatId, oldIds);
+  deleteUiSoon(token, chatId, oldIds);
   return msg;
 }
 
@@ -633,7 +633,7 @@ export async function handleCallback(
 
   if (data === "verify:channel") {
     await tg.answerCallbackQuery(token, callbackId, "Checking…");
-    voidDelete(token, telegramId, takeUiIds(telegramId, msgId));
+    deleteUiSoon(token, telegramId, takeUiIds(telegramId, msgId));
     await verifyLatestChannel(token, telegramId, botUsername);
     return;
   }
