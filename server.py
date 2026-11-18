@@ -16,7 +16,7 @@ import os
 import secrets
 from typing import Optional, Union
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -44,8 +44,11 @@ def _require_admin(x_admin_token: Optional[str]) -> None:
         raise HTTPException(status_code=401, detail="Invalid admin token")
 
 _poll_task: asyncio.Task | None = None
+_bot_id: int | None = None
+_bot_username: str = "Ind_ProtectionBot"
 _poll_status = {
     "running": False,
+    "mode": "polling",
     "last_error": None,
     "updates_seen": 0,
     "echoed": 0,
@@ -54,6 +57,22 @@ _poll_status = {
     "allowed_joins": 0,
     "left_unauthorized": 0,
 }
+
+
+def _telegram_mode() -> str:
+    tg.load_env()
+    mode = os.environ.get("TELEGRAM_MODE", "polling").strip().lower()
+    return "webhook" if mode == "webhook" else "polling"
+
+
+def _webhook_url() -> str:
+    tg.load_env()
+    return os.environ.get("WEBHOOK_URL", "").strip()
+
+
+def _webhook_secret() -> str:
+    tg.load_env()
+    return os.environ.get("WEBHOOK_SECRET", "").strip()
 
 
 def _should_echo(item: dict, bot_id: int, verified_ids: set[int]) -> bool:
@@ -81,20 +100,91 @@ def _build_echo_text(item: dict) -> str:
     return (original + tg.echo_suffix()).strip()
 
 
+async def _handle_update(
+    token: str,
+    update: dict,
+    bot_id: int,
+    bot_username: str,
+) -> None:
+    """Shared path for polling + webhook."""
+    _poll_status["updates_seen"] = _poll_status.get("updates_seen", 0) + 1
+    _poll_status["echo_enabled"] = tg.echo_enabled()
+    verified_ids = db.list_verified_channel_ids()
+    _poll_status["verified_channels"] = len(verified_ids)
+
+    if update.get("my_chat_member"):
+        result = await bot_flow.handle_my_chat_member(token, update, bot_id)
+        if result.get("action") == "allowed":
+            _poll_status["allowed_joins"] = _poll_status.get("allowed_joins", 0) + 1
+        elif result.get("action") == "left_unauthorized":
+            _poll_status["left_unauthorized"] = (
+                _poll_status.get("left_unauthorized", 0) + 1
+            )
+            if result.get("leave_error"):
+                _poll_status["last_error"] = f"leave failed: {result['leave_error']}"
+        return
+
+    if update.get("callback_query"):
+        await bot_flow.handle_callback(token, update["callback_query"], bot_username)
+        return
+
+    msg = update.get("message")
+    if msg and (msg.get("chat") or {}).get("type") == "private":
+        await bot_flow.handle_private_message(token, msg, bot_username)
+        item = tg.normalize_update(update)
+        if item and (item.get("text") or "").strip():
+            saved = store.add_incoming(item)
+            hub.publish(saved)
+        return
+
+    item = tg.normalize_update(update)
+    if not item or not (item.get("text") or "").strip():
+        return
+
+    saved = store.add_incoming(item)
+    hub.publish(saved)
+
+    if _should_echo(item, bot_id, verified_ids):
+        out = _build_echo_text(item)
+        target_chat = item["chat_id"]
+        await asyncio.to_thread(tg.send_message, token, target_chat, out)
+        try:
+            await asyncio.to_thread(
+                tg.delete_message,
+                token,
+                item["chat_id"],
+                int(item["message_id"]),
+            )
+            _poll_status["deleted"] = _poll_status.get("deleted", 0) + 1
+        except Exception as del_exc:  # noqa: BLE001
+            _poll_status["last_error"] = f"posted ok, delete failed: {del_exc}"
+        _poll_status["echoed"] += 1
+
+
+async def _boot_bot() -> tuple[str, int, str]:
+    """Shared startup: DB check, identity, BotFather commands."""
+    global _bot_id, _bot_username
+    db.init_db()
+    token = tg.bot_token()
+    me = await asyncio.to_thread(tg.get_me, token)
+    bot_id = int(me["id"])
+    bot_username = me.get("username") or "Ind_ProtectionBot"
+    _bot_id = bot_id
+    _bot_username = bot_username
+    await asyncio.to_thread(bot_flow.register_bot_commands, token)
+    return token, bot_id, bot_username
+
+
 async def _poll_loop() -> None:
-    """One Telegram long-poll loop: bot chat onboarding + channel auto-echo."""
+    """Long-poll Telegram (default until HTTPS domain + webhook)."""
     offset: int | None = None
     _poll_status["running"] = True
+    _poll_status["mode"] = "polling"
     _poll_status["last_error"] = None
 
     try:
-        db.init_db()
-        token = tg.bot_token()
-        await asyncio.to_thread(tg.delete_webhook, token)
-        me = await asyncio.to_thread(tg.get_me, token)
-        bot_id = int(me["id"])
-        bot_username = me.get("username") or "Ind_ProtectionBot"
-        await asyncio.to_thread(bot_flow.register_bot_commands, token)
+        token, bot_id, bot_username = await _boot_bot()
+        await asyncio.to_thread(tg.delete_webhook, token, False)
     except Exception as exc:  # noqa: BLE001
         _poll_status["last_error"] = str(exc)
         _poll_status["running"] = False
@@ -103,76 +193,10 @@ async def _poll_loop() -> None:
     while True:
         try:
             token = tg.bot_token()
-            _poll_status["echo_enabled"] = tg.echo_enabled()
-            verified_ids = db.list_verified_channel_ids()
-            _poll_status["verified_channels"] = len(verified_ids)
             updates = await asyncio.to_thread(tg.get_updates, token, offset, 25)
             for update in updates:
                 offset = int(update["update_id"]) + 1
-                _poll_status["updates_seen"] += 1
-
-                # Bot added/removed from a channel
-                if update.get("my_chat_member"):
-                    result = await bot_flow.handle_my_chat_member(
-                        token, update, bot_id
-                    )
-                    if result.get("action") == "allowed":
-                        _poll_status["allowed_joins"] = (
-                            _poll_status.get("allowed_joins", 0) + 1
-                        )
-                    elif result.get("action") == "left_unauthorized":
-                        _poll_status["left_unauthorized"] = (
-                            _poll_status.get("left_unauthorized", 0) + 1
-                        )
-                        if result.get("leave_error"):
-                            _poll_status["last_error"] = (
-                                f"leave failed: {result['leave_error']}"
-                            )
-                    continue
-
-                # Button taps in private chat
-                if update.get("callback_query"):
-                    await bot_flow.handle_callback(
-                        token, update["callback_query"], bot_username
-                    )
-                    continue
-
-                # Private chat text (/start, channel link, etc.)
-                msg = update.get("message")
-                if msg and (msg.get("chat") or {}).get("type") == "private":
-                    await bot_flow.handle_private_message(token, msg, bot_username)
-                    # still show on /live if text
-                    item = tg.normalize_update(update)
-                    if item and (item.get("text") or "").strip():
-                        saved = store.add_incoming(item)
-                        hub.publish(saved)
-                    continue
-
-                # Channel posts → live feed + optional auto rewrite
-                item = tg.normalize_update(update)
-                if not item or not (item.get("text") or "").strip():
-                    continue
-
-                saved = store.add_incoming(item)
-                hub.publish(saved)
-
-                if _should_echo(item, bot_id, verified_ids):
-                    out = _build_echo_text(item)
-                    # Post back into THE SAME channel (from Supabase verified list)
-                    target_chat = item["chat_id"]
-                    await asyncio.to_thread(tg.send_message, token, target_chat, out)
-                    try:
-                        await asyncio.to_thread(
-                            tg.delete_message,
-                            token,
-                            item["chat_id"],
-                            int(item["message_id"]),
-                        )
-                        _poll_status["deleted"] = _poll_status.get("deleted", 0) + 1
-                    except Exception as del_exc:  # noqa: BLE001
-                        _poll_status["last_error"] = f"posted ok, delete failed: {del_exc}"
-                    _poll_status["echoed"] += 1
-
+                await _handle_update(token, update, bot_id, bot_username)
             _poll_status["last_error"] = None
         except asyncio.CancelledError:
             raise
@@ -181,11 +205,39 @@ async def _poll_loop() -> None:
             await asyncio.sleep(3)
 
 
+async def _webhook_boot() -> None:
+    """Register HTTPS webhook with Telegram (Hostinger domain)."""
+    _poll_status["mode"] = "webhook"
+    _poll_status["running"] = True
+    _poll_status["last_error"] = None
+    try:
+        token, _bot_id_local, _ = await _boot_bot()
+        url = _webhook_url()
+        if not url.startswith("https://"):
+            raise ValueError(
+                "WEBHOOK_URL must be https://… (set domain + SSL first)"
+            )
+        secret = _webhook_secret() or None
+        await asyncio.to_thread(tg.set_webhook, token, url, secret, False)
+        info = await asyncio.to_thread(tg.get_webhook_info, token)
+        _poll_status["webhook_url"] = info.get("url")
+        _poll_status["webhook_pending"] = info.get("pending_update_count")
+    except Exception as exc:  # noqa: BLE001
+        _poll_status["last_error"] = str(exc)
+        _poll_status["running"] = False
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _poll_task
     db.init_db()
-    _poll_task = asyncio.create_task(_poll_loop())
+    mode = _telegram_mode()
+    _poll_status["mode"] = mode
+    if mode == "webhook":
+        await _webhook_boot()
+        _poll_task = None
+    else:
+        _poll_task = asyncio.create_task(_poll_loop())
     yield
     if _poll_task:
         _poll_task.cancel()
@@ -197,7 +249,7 @@ async def lifespan(_app: FastAPI):
     _poll_status["running"] = False
 
 
-app = FastAPI(title="Telegram Channel Poster", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="Ind Protection API", version="0.6.0", lifespan=lifespan)
 
 
 class PostBody(BaseModel):
@@ -240,19 +292,66 @@ def _card_html(it: dict) -> str:
 def root():
     return {
         "ok": True,
-        "service": "telegram-channel-poster",
+        "service": "ind-protection",
+        "mode": _poll_status.get("mode"),
         "endpoints": {
-            "GET /live": "web page — updates only when a new message arrives",
-            "GET /live/stream": "SSE stream of new messages",
-            "GET /incoming": "JSON list of fetched messages",
-            "GET /health": "server alive?",
-            "GET /bot": "bot identity check",
-            "POST /post": "post JSON {text: ...} to channel",
-            "POST /post-draft": "post posts/draft.txt to channel",
+            "GET /health": "server + poller/webhook status",
+            "GET /bot": "bot identity",
+            "GET /live": "live incoming viewer",
+            "POST /telegram/webhook": "Telegram updates (TELEGRAM_MODE=webhook)",
+            "GET /admin/users": "list customers (X-Admin-Token)",
             "GET /admin/channels": "list channels (X-Admin-Token)",
             "DELETE /admin/channels/{chat_id}": "revoke + leave channel",
+            "POST /post": "post JSON to a verified channel",
         },
     }
+
+
+@app.post("/telegram/webhook")
+async def telegram_webhook(
+    request: Request,
+    x_telegram_bot_api_secret_token: Optional[str] = Header(default=None),
+):
+    """Telegram pushes updates here after domain + SSL + TELEGRAM_MODE=webhook."""
+    if _telegram_mode() != "webhook":
+        raise HTTPException(status_code=503, detail="Webhook mode disabled")
+    expected = _webhook_secret()
+    if expected and not secrets.compare_digest(
+        x_telegram_bot_api_secret_token or "", expected
+    ):
+        raise HTTPException(status_code=401, detail="Bad webhook secret")
+    if _bot_id is None:
+        raise HTTPException(status_code=503, detail="Bot not booted")
+    try:
+        update = await request.json()
+        token = tg.bot_token()
+        await _handle_update(token, update, int(_bot_id), _bot_username)
+        _poll_status["last_error"] = None
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        _poll_status["last_error"] = str(exc)
+        raise HTTPException(status_code=500, detail="Update failed") from exc
+    return {"ok": True}
+
+
+@app.get("/admin/users")
+def admin_list_users(x_admin_token: Optional[str] = Header(default=None)):
+    """Customer rows from the single Supabase `users` table (for Next.js admin later)."""
+    _require_admin(x_admin_token)
+    res = (
+        db.get_client()
+        .table("users")
+        .select(
+            "telegram_id,username,first_name,flow_state,selected_plan,"
+            "plan_status,payment_status,payment_amount,paid_at,"
+            "channel_username,channel_chat_id,channel_title,channel_status,"
+            "channel_verified_at,updated_at,created_at"
+        )
+        .order("updated_at", desc=True)
+        .execute()
+    )
+    return {"ok": True, "count": len(res.data or []), "users": res.data or []}
 
 
 @app.get("/admin/channels")

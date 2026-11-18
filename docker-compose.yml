@@ -1,0 +1,13 @@
+# Optional: Hostinger Docker template / local prod-like run
+# cp .env.example .env  then: docker compose up -d
+
+services:
+  api:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8000:8000"
+    # For webhook behind host nginx, bind localhost only:
+    # ports:
+    #   - "127.0.0.1:8000:8000"

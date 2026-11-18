@@ -1,91 +1,59 @@
-# Telegram channel poster (small start)
+# Ind Protection (Telegram channel SaaS)
 
-Sports / news / analysis only. No betting or gambling funnels.
+Sports / news / analysis only. No betting funnels.
 
-## Already set up on this machine
+**Locked architecture:** [ARCHITECTURE.md](ARCHITECTURE.md)  
+**Hostinger VPS steps:** [deploy/HOSTINGER.md](deploy/HOSTINGER.md)  
+**Roadmap:** [ROADMAP.md](ROADMAP.md)
 
-- Python **venv** at `.venv/`
-- Packages installed (`fastapi`, `uvicorn`, `pydantic`)
-- `.env` with bot token + `@ind_protection`
-- `start.sh` to run the always-on server
-- SQLite DB at `data/app.db` (users, plans, channels, payments)
-- Bot onboarding in private chat + channel auto-echo
+## Stack (final)
 
-## Bot user flow (private chat with the bot)
+- **Python FastAPI** — bot + API + admin backend  
+- **Supabase** — one `users` table  
+- **Hostinger VPS** — 24/7 host (not your laptop)  
+- **Next.js later** — admin UI only (calls FastAPI; no secret keys in browser)
 
-1. Open **@Ind_ProtectionBot** → **Start**
-2. Choose a plan (1 / 3 / 5 channels)
-3. Send channel `@username` or `t.me/...`
-4. Tap **I've paid** (payment stub for now)
-5. Tap **Add bot to my channel** → grant Post + Delete
-6. Tap **Verify**
-7. `/profile` anytime
-
-Automation runs on verified channels (and still on `.env` channel).
-
-## Start the server (Terminal 1)
+## Local run
 
 ```bash
 cd /Users/chinmay/Developer/telegram
 ./start.sh
 ```
 
-Open docs: http://127.0.0.1:8000/docs  
-Open live fetch page: http://127.0.0.1:8000/live
+- Health: http://127.0.0.1:8000/health  
+- Docs: http://127.0.0.1:8000/docs  
+- Live: http://127.0.0.1:8000/live  
 
-### See group/channel messages live
+Copy `.env.example` → `.env` and fill secrets (never commit `.env`).
 
-1. Keep `./start.sh` running  
-2. Open http://127.0.0.1:8000/live (auto-refreshes every 2s)  
-3. Add the bot to your **group** (or post in the channel where it is admin)  
-4. For groups: @BotFather → your bot → **Bot Settings → Group Privacy → Turn off**  
-5. Type a message in the group — it should appear on `/live` and in `data/incoming.json`
+## Bot flow
 
-JSON feed: http://127.0.0.1:8000/incoming
+1. `/start` → pick plan  
+2. Send `@channel` or `t.me/...`  
+3. Tap **I've paid** (stub until Razorpay)  
+4. **Add me to channel** (all admin toggles ON) — auto-connects  
+5. Post a short draft in the channel → tagline + delete draft  
 
-## Call it (Terminal 2)
+## Admin API (for future Next.js)
 
-```bash
-cd /Users/chinmay/Developer/telegram
-./scripts/smoke_test.sh
+Header: `X-Admin-Token: <ADMIN_API_TOKEN>`
 
-# or manually:
-curl http://127.0.0.1:8000/health
-curl http://127.0.0.1:8000/bot
-curl -X POST http://127.0.0.1:8000/post \
-  -H "Content-Type: application/json" \
-  -d '{"text":"Hello from API"}'
-curl -X POST http://127.0.0.1:8000/post-draft
-```
+- `GET /admin/users` — customers  
+- `GET /admin/channels` — channels  
+- `DELETE /admin/channels/{chat_id}` — revoke + leave  
 
-## One-shot post (no server)
+## Telegram modes
 
-```bash
-cd /Users/chinmay/Developer/telegram
-.venv/bin/python scripts/post_manual.py
-```
-
-## Reinstall deps (only if needed)
-
-```bash
-cd /Users/chinmay/Developer/telegram
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-```
-
-## Files
-
-| Path | Purpose |
+| Mode | When |
 | --- | --- |
-| `start.sh` | Start always-on server |
-| `server.py` | FastAPI app |
-| `tg.py` | Telegram helpers |
-| `scripts/post_manual.py` | One-shot poster |
-| `scripts/smoke_test.sh` | Quick API test |
-| `posts/draft.txt` | Draft message |
-| `.env` | Secrets (not committed) |
-| `ROADMAP.md` | Next phases |
+| `TELEGRAM_MODE=polling` | Default local + VPS before domain |
+| `TELEGRAM_MODE=webhook` | After HTTPS domain on Hostinger |
+
+## Production (Hostinger)
+
+See **deploy/HOSTINGER.md** — systemd + nginx + certbot + optional webhook.
 
 ## Security
 
-If the bot token was ever pasted in chat, revoke/regenerate it in @BotFather and update `.env`.
+- Keep bot token / Supabase secret / admin token / AI keys on the server only  
+- If a token leaked in chat, revoke in BotFather / Supabase and update `.env`

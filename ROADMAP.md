@@ -1,24 +1,27 @@
-# Build roadmap (small freelance scope)
+# Roadmap (locked stack — see ARCHITECTURE.md)
 
 ## Done
-- ✅ Phase A — Manual post + FastAPI server
-- ✅ Phase B — Live `/live` push viewer
-- ✅ Phase C — Channel admin short post → tagline → delete original
-- ✅ Checkpoint tags: `v0.1-channel-echo`, `v0.2-replace-post`
-- ✅ Phase D (now) — Bot onboarding + SQLite
-  - `/start` → plans → channel → payment stub → add-bot link → verify → `/profile`
-  - DB: users, subscriptions, channels, payments
-  - Verified paid channels get auto rewrite/delete
+- ✅ FastAPI bot API + live `/live` viewer
+- ✅ Channel draft → tagline → delete original
+- ✅ Multi-tenant onboarding (plans → pay stub → add bot → auto-verify)
+- ✅ Unpaid channel gate (bot leaves)
+- ✅ Single Supabase `users` table
+- ✅ Fast UX (few taps, `/menu`, auto-connect)
+- ✅ Webhook-ready code (`TELEGRAM_MODE=webhook`)
+- ✅ Hostinger deploy files (`deploy/`)
 
-## Next (small steps)
-1. Real payment QR / UPI deep link (Razorpay or static QR + manual confirm)
-2. Per-channel custom tagline in DB
-3. Admin list of subscribers (simple `/admin` or JSON page)
-4. AI rewrite later
+## Now (you + VPS)
+1. ▶ **Hostinger VPS** — follow `deploy/HOSTINGER.md`
+2. Domain + SSL → public `/health`
+3. Flip `TELEGRAM_MODE=webhook` + `WEBHOOK_URL`
 
-## DB choice
-**SQLite** (`data/app.db`) — fastest for a small product, zero extra services.
-Can move to Postgres later if needed.
+## Next product
+4. Razorpay / UPI (replace “I've paid” stub)
+5. Per-channel custom tagline on `users`
+6. Next.js admin UI → FastAPI `/admin/*` only (no secret keys in browser)
+7. Optional AI rewrite endpoint on FastAPI
 
-## Rule
-One phase at a time. No Docker/Redis until the trial actually needs it.
+## Do not do
+- Rewrite bot in Node
+- Move DB off Supabase onto VPS
+- Run production from Cursor laptop terminal

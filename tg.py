@@ -176,8 +176,40 @@ def delete_message(token: str, chat_id: str | int, message_id: int) -> dict:
     )
 
 
-def delete_webhook(token: str) -> dict:
-    return api_call(token, "deleteWebhook", {"drop_pending_updates": False})
+def delete_webhook(token: str, drop_pending: bool = False) -> dict:
+    return api_call(
+        token,
+        "deleteWebhook",
+        {"drop_pending_updates": bool(drop_pending)},
+    )
+
+
+def set_webhook(
+    token: str,
+    url: str,
+    secret_token: str | None = None,
+    drop_pending: bool = False,
+) -> dict:
+    """Point Telegram at our HTTPS endpoint (Hostinger domain)."""
+    payload: dict = {
+        "url": url,
+        "drop_pending_updates": bool(drop_pending),
+        "allowed_updates": [
+            "message",
+            "channel_post",
+            "edited_message",
+            "edited_channel_post",
+            "callback_query",
+            "my_chat_member",
+        ],
+    }
+    if secret_token:
+        payload["secret_token"] = secret_token
+    return api_call(token, "setWebhook", payload)
+
+
+def get_webhook_info(token: str) -> dict:
+    return api_call(token, "getWebhookInfo", {})
 
 
 def get_updates(token: str, offset: int | None = None, timeout: int = 25) -> list:
