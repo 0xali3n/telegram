@@ -22,7 +22,7 @@ export type PaymentSettings = {
 };
 
 let paymentCache: { at: number; value: PaymentSettings } | null = null;
-/** Wallet rarely changes — 2h cache (same cadence as plan sync). */
+/** Wallet rarely changes — daily cache (same cadence as plan sync). */
 const PAYMENT_CACHE_MS = PLAN_SYNC_MS;
 
 function toPaymentSettings(row: {
@@ -232,7 +232,7 @@ export async function markPlanExpired(telegramId: number) {
 
 /**
  * Rare batch write: mark due plans expired in Supabase.
- * Call at most every ~2h — UI already treats past plan_expires_at as dead in RAM.
+ * Call at most once per day — UI already treats past plan_expires_at as dead in RAM.
  */
 export async function sweepExpiredPlans(): Promise<number> {
   const { data } = await getClient()

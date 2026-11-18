@@ -2,8 +2,8 @@
 
 export const PLAN_DAYS = 30;
 
-/** Slow sync cadence — we only show whole days, so 2h is enough for expiry / verified refresh. */
-export const PLAN_SYNC_MS = 2 * 60 * 60 * 1000;
+/** Slow sync cadence — days-only UI, so once per day is enough for expiry / verified refresh. */
+export const PLAN_SYNC_MS = 24 * 60 * 60 * 1000;
 
 export function addPlanDays(from: string | Date, days = PLAN_DAYS): string {
   const d = new Date(from);

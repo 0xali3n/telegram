@@ -43,7 +43,7 @@ function buildEchoText(item: any) {
 }
 
 let verifiedCache: { at: number; ids: Set<number> } | null = null;
-/** Full verified-channel scan at most every 2h (days-level plan UI). */
+/** Full verified-channel scan at most once per day (days-level plan UI). */
 const VERIFIED_TTL_MS = PLAN_SYNC_MS;
 let slowSyncTimer: ReturnType<typeof setInterval> | null = null;
 let lastSlowSyncAt = 0;
@@ -85,7 +85,7 @@ export async function runSlowSync(force = false) {
 
 function startSlowSyncLoop() {
   if (slowSyncTimer) return;
-  // Boot already did one sync — next pass in 2h
+  // Boot already did one sync — next pass in 24h
   slowSyncTimer = setInterval(() => {
     void runSlowSync(true);
   }, PLAN_SYNC_MS);
@@ -151,7 +151,7 @@ async function bootBot() {
   const me = await tg.getMe(token);
   setBotIdentity(Number(me.id), me.username || "Ind_ProtectionBot", me.first_name || "Ind Protection");
   await botFlow.registerBotCommands(token);
-  // One boot sync only — then every 2h via startSlowSyncLoop
+  // One boot sync only — then once per day via startSlowSyncLoop
   try {
     const n = await db.sweepExpiredPlans();
     pollStatus.last_expiry_sweep = new Date().toISOString();
