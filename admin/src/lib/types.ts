@@ -71,10 +71,43 @@ export type PendingPayment = {
   updated_at?: string | null;
 };
 
+export type AiStatus = {
+  enabled?: boolean;
+  model?: string | null;
+  rag?: boolean;
+  moderation?: boolean;
+  policy_index?: {
+    loaded?: boolean;
+    chunks?: number;
+    model?: string | null;
+    built_at?: string | null;
+  } | null;
+  rewrites?: number;
+  sanitized?: number;
+  scrubbed?: number;
+  skipped?: number;
+  errors?: number;
+  rag_hits?: number;
+};
+
+export type AiPreview = {
+  ok: boolean;
+  model?: string;
+  before: string;
+  after: string;
+  before_risk?: string[];
+  after_risk?: string[];
+  rag_hits?: number;
+  moderated?: boolean;
+  sanitized?: boolean;
+  scrubbed?: boolean;
+};
+
 export type Overview = {
   ok: boolean;
   bot: BotInfo["bot"];
-  poller: Health["poller"];
+  poller: Health["poller"] & Record<string, unknown>;
+  ai?: AiStatus;
   stats: {
     customers: number;
     active_plans: number;

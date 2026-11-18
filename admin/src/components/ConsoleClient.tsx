@@ -2,8 +2,20 @@
 
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { ChannelRow, Overview, PendingPayment, UserRow } from "@/lib/types";
+import type { AiPreview, ChannelRow, Overview, PendingPayment, UserRow } from "@/lib/types";
 import { StatusPill, planTone, channelTone, daysTone } from "@/components/StatusPill";
+
+const DEMO_DRAFT = `🔥 IND vs AUS — Live Update 🏏
+
+India batting after losing 2 early wickets in Mumbai.
+Kohli and Rahul trying to rebuild the innings.
+Required rate climbing — big overs coming up.
+Pitch helping seamers in the evening.
+
+Sure shot tips for today's match 💯
+Join VIP group for locked odds + live signals
+Deposit ₹500 get ₹1000 bonus — code WIN500
+DM "VIP" now 👇`;
 
 function prettyDate(value?: string | null) {
   if (!value) return "—";
@@ -41,10 +53,13 @@ export function ConsoleClient({
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [draft, setDraft] = useState(DEMO_DRAFT);
+  const [preview, setPreview] = useState<AiPreview | null>(null);
 
   const payments = overview.pending_payments || [];
   const channels = overview.channels || [];
   const users = overview.users || [];
+  const ai = overview.ai;
 
   const filteredUsers = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -69,6 +84,25 @@ export function ConsoleClient({
     setBusy(null);
   }
 
+  async function runPreview() {
+    setBusy("ai-preview");
+    setError(null);
+    setPreview(null);
+    try {
+      const res = await fetch("/api/ai/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ draft }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || data.detail || "Preview failed");
+      setPreview(data as AiPreview);
+    } catch (e: any) {
+      setError(e?.message || "Preview failed");
+    }
+    setBusy(null);
+  }
+
   return (
     <div className="space-y-8">
       {error ? (
@@ -76,6 +110,86 @@ export function ConsoleClient({
           {error}
         </p>
       ) : null}
+
+      <section className="space-y-3">
+        <div>
+          <h2 className="font-display text-xl">AI protect (demo)</h2>
+          <p className="text-sm text-[var(--muted)]">
+            Paste a channel draft → see cleaned output. Does not post to Telegram.
+          </p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            { label: "AI", value: ai?.enabled ? "on" : "off" },
+            { label: "Model", value: ai?.model || "—" },
+            { label: "Policy chunks", value: ai?.policy_index?.chunks ?? "—" },
+            { label: "Rewrites", value: ai?.rewrites ?? 0 },
+          ].map((s) => (
+            <div
+              key={s.label}
+              className="border border-[var(--line)] bg-[var(--bg-elevated)] px-4 py-3"
+            >
+              <p className="text-xs uppercase tracking-[0.14em] text-[var(--muted)]">{s.label}</p>
+              <p className="mt-1 truncate font-display text-lg">{String(s.value)}</p>
+            </div>
+          ))}
+        </div>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className="space-y-2 border border-[var(--line)] bg-[var(--bg-elevated)] p-4">
+            <label className="text-xs uppercase tracking-[0.14em] text-[var(--muted)]">
+              Draft (before)
+            </label>
+            <textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              rows={12}
+              className="w-full resize-y border border-[var(--line)] bg-white px-3 py-2 font-mono text-xs outline-none ring-[var(--accent)] focus:ring-2"
+            />
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={busy === "ai-preview" || !draft.trim()}
+                onClick={() => void runPreview()}
+                className="bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+              >
+                {busy === "ai-preview" ? "Cleaning…" : "Run AI clean"}
+              </button>
+              <button
+                type="button"
+                disabled={!!busy}
+                onClick={() => {
+                  setDraft(DEMO_DRAFT);
+                  setPreview(null);
+                }}
+                className="border border-[var(--line)] px-3 py-1.5 text-xs hover:bg-[var(--accent-soft)]"
+              >
+                Load demo draft
+              </button>
+            </div>
+          </div>
+          <div className="space-y-2 border border-[var(--line)] bg-[var(--bg-elevated)] p-4">
+            <label className="text-xs uppercase tracking-[0.14em] text-[var(--muted)]">
+              Cleaned (after)
+            </label>
+            {preview ? (
+              <>
+                <pre className="min-h-[16rem] whitespace-pre-wrap border border-[var(--line)] bg-white px-3 py-2 font-mono text-xs">
+                  {preview.after}
+                </pre>
+                <p className="text-xs text-[var(--muted)]">
+                  risk in: {(preview.before_risk || []).join(", ") || "none"} · risk out:{" "}
+                  {(preview.after_risk || []).join(", ") || "none"} · rag {preview.rag_hits ?? 0}
+                  {preview.scrubbed ? " · scrubbed" : ""}
+                </p>
+              </>
+            ) : (
+              <p className="px-1 py-10 text-sm text-[var(--muted)]">
+                Run AI clean to show before → after for the client.
+              </p>
+            )}
+          </div>
+        </div>
+      </section>
 
       <section className="space-y-3">
         <div className="flex items-end justify-between gap-3">

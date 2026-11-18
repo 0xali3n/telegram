@@ -1,10 +1,11 @@
 import { rewriteDraftDetailed, aiEnabled, openaiModel } from "./ai.js";
-import { botToken, echoEnabled, echoMarker, echoSuffix, env, telegramMode } from "./config.js";
+import { botToken, echoEnabled, echoMarker, env, telegramMode } from "./config.js";
 import * as botFlow from "./botFlow.js";
 import * as db from "./db.js";
 import { buildEchoHtml } from "./formatPost.js";
 import { moderationEnabled } from "./moderation.js";
 import { PLAN_SYNC_MS } from "./plan.js";
+import { looksRisky } from "./policyScan.js";
 import { policyIndexStatus, ragEnabled } from "./policyRag.js";
 import { warmPaymentQr } from "./paymentQr.js";
 import {
@@ -42,9 +43,18 @@ function shouldEcho(item: any, id: number, verifiedIds: Set<number>) {
   return true;
 }
 
-async function buildEchoText(item: any): Promise<string> {
+type EchoBuild = { post: string } | { skip: true; reason: string };
+
+async function buildEchoText(item: any): Promise<EchoBuild> {
   const raw = (item.text || "").trim();
-  if (!aiEnabled()) return buildEchoHtml(raw);
+  if (!aiEnabled()) {
+    // Without AI, never republish risky raw drafts
+    if (looksRisky(raw)) {
+      pollStatus.ai_skipped = Number(pollStatus.ai_skipped || 0) + 1;
+      return { skip: true, reason: "ai_off_risky_draft" };
+    }
+    return { post: buildEchoHtml(raw) };
+  }
   try {
     const result = await rewriteDraftDetailed(raw);
     pollStatus.ai_rewrites = Number(pollStatus.ai_rewrites || 0) + 1;
@@ -54,12 +64,19 @@ async function buildEchoText(item: any): Promise<string> {
     if (result.sanitized) {
       pollStatus.ai_sanitized = Number(pollStatus.ai_sanitized || 0) + 1;
     }
-    return buildEchoHtml(result.text);
+    if (result.scrubbed) {
+      pollStatus.ai_scrubbed = Number(pollStatus.ai_scrubbed || 0) + 1;
+    }
+    return { post: buildEchoHtml(result.text) };
   } catch (err: any) {
-    // Fail open — still post original draft if AI is down
     pollStatus.last_error = `ai rewrite: ${err?.message || err}`;
     pollStatus.ai_errors = Number(pollStatus.ai_errors || 0) + 1;
-    return buildEchoHtml(raw);
+    // Demo-safe: never echo the original if it looks like a betting/scam funnel
+    if (looksRisky(raw)) {
+      pollStatus.ai_skipped = Number(pollStatus.ai_skipped || 0) + 1;
+      return { skip: true, reason: "ai_failed_risky_draft" };
+    }
+    return { post: buildEchoHtml(raw) };
   }
 }
 
@@ -154,8 +171,13 @@ export async function handleUpdate(token: string, update: any) {
   // Only channel posts need the verified-id list (echo)
   const verifiedIds = await verifiedChannelIds();
   if (shouldEcho(item, id, verifiedIds)) {
-    const out = await buildEchoText(item);
-    await tg.sendMessage(token, item.chat_id, out, { parse_mode: "HTML" });
+    const built = await buildEchoText(item);
+    if ("skip" in built) {
+      // Leave original draft so owner sees AI could not safely clean it
+      pollStatus.last_error = `echo skipped: ${built.reason}`;
+      return;
+    }
+    await tg.sendMessage(token, item.chat_id, built.post, { parse_mode: "HTML" });
     try {
       await tg.deleteMessage(token, item.chat_id, Number(item.message_id));
       pollStatus.deleted = Number(pollStatus.deleted || 0) + 1;

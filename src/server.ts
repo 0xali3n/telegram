@@ -177,11 +177,40 @@ export function createApp() {
         ok: true,
         bot: { id: snap.id, username: snap.username, name: snap.name },
         poller: pollStatus,
+        ai: {
+          enabled: Boolean(pollStatus.ai_enabled),
+          model: pollStatus.ai_model || null,
+          rag: Boolean(pollStatus.ai_rag),
+          moderation: Boolean(pollStatus.ai_moderation),
+          policy_index: pollStatus.ai_policy_index || null,
+          rewrites: Number(pollStatus.ai_rewrites || 0),
+          sanitized: Number(pollStatus.ai_sanitized || 0),
+          scrubbed: Number(pollStatus.ai_scrubbed || 0),
+          skipped: Number(pollStatus.ai_skipped || 0),
+          errors: Number(pollStatus.ai_errors || 0),
+          rag_hits: Number(pollStatus.ai_rag_hits || 0),
+        },
         stats: overview.stats,
         users: overview.users,
         channels: overview.channels,
         pending_payments,
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /** Demo: paste a draft → see cleaned before/after (does not post to Telegram). */
+  app.post("/admin/ai/preview", requireAdminMw, async (req, res, next) => {
+    try {
+      const draft = String(req.body?.draft || "").trim();
+      if (!draft) {
+        res.status(400).json({ detail: "draft required" });
+        return;
+      }
+      const { previewRewrite } = await import("./ai.js");
+      const result = await previewRewrite(draft);
+      res.json(result);
     } catch (err) {
       next(err);
     }

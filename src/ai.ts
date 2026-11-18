@@ -1,9 +1,10 @@
 /**
- * Draft pipeline: optional moderation signal → policy RAG → gpt-6-luna sanitize/rewrite.
- * Always returns postable text — strip scam/betting language; do not refuse/block.
+ * Draft pipeline: moderation → policy RAG → rewrite → output risk scan (+ one retry).
+ * Always aims to publish clean sports/news text; never leave scam language in the output.
  */
 import { env } from "./config.js";
 import { moderateText, moderationEnabled } from "./moderation.js";
+import { looksRisky, riskHits } from "./policyScan.js";
 import { ragEnabled, retrievePolicyContext } from "./policyRag.js";
 
 export type RewriteOpts = {
@@ -12,7 +13,7 @@ export type RewriteOpts = {
   tagline?: string;
 };
 
-/** Kept for poller compatibility; sanitize path no longer throws this. */
+/** Kept for poller compatibility. */
 export class PolicyBlockedError extends Error {
   reasons: string[];
   constructor(message: string, reasons: string[] = []) {
@@ -64,7 +65,75 @@ export type RewriteMeta = {
   ragHits: number;
   moderated: boolean;
   sanitized: boolean;
+  scrubbed: boolean;
+  risk_hits: string[];
 };
+
+async function callRewrite(
+  key: string,
+  model: string,
+  system: string,
+  userText: string
+): Promise<string> {
+  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      max_completion_tokens: 700,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: userText },
+      ],
+    }),
+  });
+
+  const body = (await res.json()) as {
+    error?: { message?: string };
+    choices?: { message?: { content?: string } }[];
+  };
+
+  if (!res.ok) {
+    throw new Error(body.error?.message || `OpenAI HTTP ${res.status}`);
+  }
+
+  let out = (body.choices?.[0]?.message?.content || "").trim();
+  if (/^BLOCK:\s*policy risk/i.test(out)) out = "";
+  return out;
+}
+
+function buildSystem(
+  persona: string,
+  rules: string,
+  tagline: string,
+  flaggedHint: string,
+  policyContext: string,
+  extra = ""
+) {
+  return [
+    persona,
+    "",
+    "Rules:",
+    rules,
+    tagline ? `\nIf helpful, end with this tagline on its own line: ${tagline}` : "",
+    flaggedHint ? `\n${flaggedHint}` : "",
+    policyContext
+      ? `\nPOLICY CONTEXT (retrieved guidelines — follow these):\n${policyContext}`
+      : "",
+    "",
+    "Rewrite the user draft into one clean Telegram channel post.",
+    "Remove scammy / betting / deposit / odds / VIP funnel language.",
+    "Keep similar length and keep all sports/news facts — do not over-summarize.",
+    "Use HTML <b>bold</b>, blank line after headline, emoji at the start of each fact line.",
+    "Always return publishable post text only — never refuse.",
+    extra,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 
 export async function rewriteDraft(draft: string, opts: RewriteOpts = {}): Promise<string> {
   const result = await rewriteDraftDetailed(draft, opts);
@@ -76,8 +145,19 @@ export async function rewriteDraftDetailed(
   opts: RewriteOpts = {}
 ): Promise<RewriteMeta> {
   const text = (draft || "").trim();
-  if (!text) return { text, ragHits: 0, moderated: false, sanitized: false };
-  if (!aiEnabled()) return { text, ragHits: 0, moderated: false, sanitized: false };
+  if (!text) {
+    return { text, ragHits: 0, moderated: false, sanitized: false, scrubbed: false, risk_hits: [] };
+  }
+  if (!aiEnabled()) {
+    return {
+      text,
+      ragHits: 0,
+      moderated: false,
+      sanitized: false,
+      scrubbed: false,
+      risk_hits: riskHits(text),
+    };
+  }
 
   const key = env("OPENAI_API_KEY");
   const model = openaiModel();
@@ -91,7 +171,6 @@ export async function rewriteDraftDetailed(
     try {
       const mod = await moderateText(text);
       moderated = true;
-      // Soft signal only — still rewrite and post; never leave the draft blocked
       if (mod.flagged || mod.action === "block" || mod.categories.length) {
         flaggedHint = `Draft was flagged (${mod.categories.join(", ") || "flagged"}). Strip risky language and produce a clean sports/news post.`;
       }
@@ -112,62 +191,72 @@ export async function rewriteDraftDetailed(
     }
   }
 
-  const system = [
-    persona,
-    "",
-    "Rules:",
-    rules,
-    tagline ? `\nIf helpful, end with this tagline on its own line: ${tagline}` : "",
-    flaggedHint ? `\n${flaggedHint}` : "",
-    policyContext
-      ? `\nPOLICY CONTEXT (retrieved guidelines — follow these):\n${policyContext}`
-      : "",
-    "",
-    "Rewrite the user draft into one clean Telegram channel post.",
-    "Remove scammy / betting / deposit / odds / VIP funnel language.",
-    "Keep similar length and keep all sports/news facts — do not over-summarize.",
-    "Use HTML <b>bold</b>, blank line after headline, emoji at the start of each fact line.",
-    "Always return publishable post text only — never refuse.",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const system = buildSystem(persona, rules, tagline, flaggedHint, policyContext);
+  let out = await callRewrite(key, model, system, text);
+  let scrubbed = false;
 
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model,
-      max_completion_tokens: 700,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: text },
-      ],
-    }),
-  });
-
-  const body = (await res.json()) as {
-    error?: { message?: string };
-    choices?: { message?: { content?: string } }[];
-  };
-
-  if (!res.ok) {
-    throw new Error(body.error?.message || `OpenAI HTTP ${res.status}`);
+  // Output verification — if leftovers remain, one forced clean retry
+  if (out && looksRisky(out)) {
+    const hits = riskHits(out);
+    const retrySystem = buildSystem(
+      persona,
+      rules,
+      tagline,
+      flaggedHint,
+      policyContext,
+      `IMPORTANT: Your previous draft still contained: ${hits.join(", ")}. Rewrite again with ZERO betting/scam/deposit/VIP/odds language. Sports/news facts only.`
+    );
+    const retry = await callRewrite(key, model, retrySystem, text);
+    if (retry) {
+      out = retry;
+      scrubbed = true;
+    }
   }
 
-  let out = (body.choices?.[0]?.message?.content || "").trim();
-  // If model still returns a BLOCK line, treat as sanitize miss — fall back to original
-  // only when empty; otherwise strip the BLOCK prefix and keep any cleaned body.
-  if (/^BLOCK:\s*policy risk/i.test(out)) {
-    out = "";
+  // Still empty → do not fall back to risky original
+  if (!out) {
+    throw new Error("AI returned empty rewrite");
+  }
+
+  // Still risky after retry → strip to a minimal safe sports stub (demo-safe)
+  let final = out;
+  if (looksRisky(final)) {
+    scrubbed = true;
+    final = [
+      "🔥 <b>Sports Update</b> 🏏",
+      "",
+      "✅ Clean sports / news update only.",
+      "📌 Betting and promo lines were removed.",
+      "👀 Full match details coming in the next post.",
+    ].join("\n");
   }
 
   return {
-    text: out || text,
+    text: final,
     ragHits,
     moderated,
-    sanitized: Boolean(out && out !== text),
+    sanitized: final !== text,
+    scrubbed,
+    risk_hits: riskHits(final),
+  };
+}
+
+/** Demo / admin preview — never throws risky original back. */
+export async function previewRewrite(draft: string) {
+  const input = (draft || "").trim();
+  if (!input) throw new Error("draft required");
+  const before_risk = riskHits(input);
+  const result = await rewriteDraftDetailed(input);
+  return {
+    ok: true,
+    model: openaiModel(),
+    before: input,
+    after: result.text,
+    before_risk,
+    after_risk: result.risk_hits,
+    rag_hits: result.ragHits,
+    moderated: result.moderated,
+    sanitized: result.sanitized,
+    scrubbed: result.scrubbed,
   };
 }
