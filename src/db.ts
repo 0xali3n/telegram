@@ -1,5 +1,119 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { env } from "./config.js";
+import {
+  env,
+  paymentNetworkLabel as envPaymentNetwork,
+  paymentTrc20Address as envPaymentAddress,
+} from "./config.js";
+
+export type PaymentSettings = {
+  id: number;
+  network_label: string;
+  trc20_address: string;
+  qr_image_url: string | null;
+  qr_url: string; // resolved: custom or auto-generated
+  updated_at?: string | null;
+};
+
+let paymentCache: { at: number; value: PaymentSettings } | null = null;
+const PAYMENT_CACHE_MS = 15_000;
+
+function qrFromAddress(address: string) {
+  return `https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=12&data=${encodeURIComponent(address)}`;
+}
+
+function withResolvedQr(row: {
+  id?: number;
+  network_label?: string | null;
+  trc20_address: string;
+  qr_image_url?: string | null;
+  updated_at?: string | null;
+}): PaymentSettings {
+  const address = String(row.trc20_address || "").trim();
+  const custom = row.qr_image_url ? String(row.qr_image_url).trim() : "";
+  return {
+    id: Number(row.id || 1),
+    network_label: String(row.network_label || "USDT · TRC20").trim() || "USDT · TRC20",
+    trc20_address: address,
+    qr_image_url: custom || null,
+    qr_url: custom || qrFromAddress(address),
+    updated_at: row.updated_at || null,
+  };
+}
+
+function envPaymentFallback(): PaymentSettings {
+  const address = envPaymentAddress();
+  const custom = env("PAYMENT_QR_URL") || null;
+  return withResolvedQr({
+    id: 1,
+    network_label: envPaymentNetwork(),
+    trc20_address: address,
+    qr_image_url: custom,
+  });
+}
+
+/** Live wallet shown in bot. Prefers Supabase `payment_settings`; env is fallback. */
+export async function getPaymentSettings(force = false): Promise<PaymentSettings> {
+  if (!force && paymentCache && Date.now() - paymentCache.at < PAYMENT_CACHE_MS) {
+    return paymentCache.value;
+  }
+  try {
+    const { data, error } = await getClient()
+      .from("payment_settings")
+      .select("*")
+      .eq("id", 1)
+      .limit(1)
+      .maybeSingle();
+    if (error) throw error;
+    if (data?.trc20_address) {
+      const value = withResolvedQr(data);
+      paymentCache = { at: Date.now(), value };
+      return value;
+    }
+  } catch (err) {
+    console.warn("payment_settings read failed — using env fallback", (err as any)?.message || err);
+  }
+  const value = envPaymentFallback();
+  paymentCache = { at: Date.now(), value };
+  return value;
+}
+
+export async function updatePaymentSettings(input: {
+  trc20_address: string;
+  network_label?: string;
+  qr_image_url?: string | null;
+}) {
+  const address = String(input.trc20_address || "").trim();
+  if (address.length < 20) throw Object.assign(new Error("TRC20 address too short"), { status: 400 });
+  const network = String(input.network_label || "USDT · TRC20").trim() || "USDT · TRC20";
+  const qr =
+    input.qr_image_url === undefined
+      ? undefined
+      : input.qr_image_url
+        ? String(input.qr_image_url).trim()
+        : null;
+
+  const payload: Record<string, unknown> = {
+    id: 1,
+    trc20_address: address,
+    network_label: network,
+    updated_at: nowIso(),
+  };
+  if (qr !== undefined) payload.qr_image_url = qr || null;
+
+  const { data, error } = await getClient()
+    .from("payment_settings")
+    .upsert(payload, { onConflict: "id" })
+    .select("*")
+    .limit(1);
+  if (error) throw error;
+  const value = withResolvedQr(data![0]);
+  paymentCache = { at: Date.now(), value };
+  return value;
+}
+
+export function clearPaymentSettingsCache() {
+  paymentCache = null;
+}
 
 export const PLANS: Record<
   string,

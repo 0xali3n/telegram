@@ -48,24 +48,20 @@ export function echoMarker(): string {
   return env("ECHO_MARKER", "— Ind Protection (auto)");
 }
 
-/** USDT TRC20 deposit address shown in bot payment step */
+/** Env fallback only — live wallet lives in Supabase `payment_settings`. */
 export function paymentTrc20Address(): string {
-  return env(
-    "PAYMENT_TRC20_ADDRESS",
-    "TXYZindProtectDemoAddressReplaceMe0001"
-  );
+  return env("PAYMENT_TRC20_ADDRESS", "TXYZindProtectDemoAddressReplaceMe0001");
 }
 
 export function paymentNetworkLabel(): string {
   return env("PAYMENT_NETWORK", "USDT · TRC20");
 }
 
-/** Optional custom QR image URL; otherwise generated from the TRC20 address */
+/** Env fallback QR; prefer db.getPaymentSettings().qr_url in bot/API. */
 export function paymentQrUrl(): string {
   const custom = env("PAYMENT_QR_URL");
   if (custom) return custom;
-  const data = encodeURIComponent(paymentTrc20Address());
-  return `https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=12&data=${data}`;
+  return `https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=12&data=${encodeURIComponent(paymentTrc20Address())}`;
 }
 
 export const PORT = Number(env("PORT", "8000")) || 8000;

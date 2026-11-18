@@ -68,6 +68,15 @@ export type PendingPayment = {
   updated_at?: string | null;
 };
 
+export type PaymentSettings = {
+  id: number;
+  network_label: string;
+  trc20_address: string;
+  qr_image_url: string | null;
+  qr_url: string;
+  updated_at?: string | null;
+};
+
 export type Overview = {
   ok: boolean;
   bot: BotInfo["bot"];
@@ -83,4 +92,5 @@ export type Overview = {
   users: UserRow[];
   channels: ChannelRow[];
   pending_payments?: PendingPayment[];
+  payment_settings?: PaymentSettings;
 };

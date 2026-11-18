@@ -188,8 +188,11 @@ export function createApp() {
 
   app.get("/admin/overview", requireAdminMw, async (_req, res, next) => {
     try {
-      const overview = await db.adminOverviewStats();
-      const pending_payments = await db.listPendingPayments();
+      const [overview, pending_payments, payment_settings] = await Promise.all([
+        db.adminOverviewStats(),
+        db.listPendingPayments(),
+        db.getPaymentSettings(),
+      ]);
       const snap = getBotSnapshot();
       res.json({
         ok: true,
@@ -199,8 +202,33 @@ export function createApp() {
         users: overview.users,
         channels: overview.channels,
         pending_payments,
+        payment_settings,
       });
     } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/admin/payment-settings", requireAdminMw, async (_req, res, next) => {
+    try {
+      const settings = await db.getPaymentSettings(true);
+      res.json({ ok: true, settings });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put("/admin/payment-settings", requireAdminMw, async (req, res, next) => {
+    try {
+      const settings = await db.updatePaymentSettings({
+        trc20_address: String(req.body?.trc20_address || ""),
+        network_label: req.body?.network_label,
+        qr_image_url:
+          req.body?.qr_image_url === undefined ? undefined : req.body.qr_image_url || null,
+      });
+      res.json({ ok: true, settings });
+    } catch (err: any) {
+      err.status = err.status || 400;
       next(err);
     }
   });

@@ -48,3 +48,12 @@ create table if not exists operators (
   updated_at timestamptz not null default now()
 );
 
+-- Single-row USDT wallet (edit from Admin Console; QR auto from address)
+create table if not exists payment_settings (
+  id integer primary key default 1 check (id = 1),
+  network_label text not null default 'USDT · TRC20',
+  trc20_address text not null,
+  qr_image_url text,
+  updated_at timestamptz not null default now()
+);
+

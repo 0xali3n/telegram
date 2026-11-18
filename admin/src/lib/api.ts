@@ -77,6 +77,17 @@ export async function markUserPaid(telegramId: number) {
   return adminFetch(`/admin/users/${telegramId}/mark-paid`, { method: "POST" });
 }
 
+export async function updatePaymentSettings(body: {
+  trc20_address: string;
+  network_label?: string;
+  qr_image_url?: string | null;
+}) {
+  return adminFetch("/admin/payment-settings", {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
 export async function verifySession(token: string): Promise<boolean> {
   const res = await fetch(`${apiBaseUrl()}/admin/auth/me`, {
     headers: {

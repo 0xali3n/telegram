@@ -1,8 +1,3 @@
-import {
-  paymentNetworkLabel,
-  paymentQrUrl,
-  paymentTrc20Address,
-} from "./config.js";
 import * as db from "./db.js";
 import { getBotId, getBotUsername } from "./runtime.js";
 import * as tg from "./tg.js";
@@ -81,8 +76,7 @@ function channelPromptKb(): ReplyMarkup {
   return kb([[{ text: "Change plan", callback_data: "flow:plans" }]]);
 }
 
-function paymentKb(): ReplyMarkup {
-  const address = paymentTrc20Address();
+function paymentKb(address: string): ReplyMarkup {
   return kb([
     [{ text: "📋 Copy USDT address", copy_text: { text: address } }],
     [{ text: "✅ I’ve paid — notify team", callback_data: "paid:submit" }],
@@ -296,8 +290,9 @@ async function showPayment(
     return;
   }
 
-  const address = paymentTrc20Address();
-  const network = paymentNetworkLabel();
+  const pay = await db.getPaymentSettings();
+  const address = pay.trc20_address;
+  const network = pay.network_label;
   const caption = [
     `<b>Payment locked</b>`,
     `@${channel}  ·  ${plan.name}  ·  <b>₹${plan.price_amount}</b>`,
@@ -311,13 +306,13 @@ async function showPayment(
   ].join("\n");
 
   try {
-    await present(token, telegramId, caption, paymentKb(), {
+    await present(token, telegramId, caption, paymentKb(address), {
       replaceMessageId,
       asPhoto: true,
-      photoUrl: paymentQrUrl(),
+      photoUrl: pay.qr_url,
     });
   } catch {
-    await present(token, telegramId, caption, paymentKb(), { replaceMessageId });
+    await present(token, telegramId, caption, paymentKb(address), { replaceMessageId });
   }
 }
 
