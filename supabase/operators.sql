@@ -1,7 +1,7 @@
--- Admin operators (plain password for quick setup — harden later)
--- Run once in Supabase → SQL Editor
+-- Run once in Supabase → SQL Editor → Run
+-- Creates operators table + quick login admin / admin
 
-create table if not exists operators (
+create table if not exists public.operators (
   id bigserial primary key,
   username text not null unique,
   password text not null,
@@ -9,9 +9,13 @@ create table if not exists operators (
   updated_at timestamptz not null default now()
 );
 
--- If you created an older password_hash column, switch to plain password:
 alter table public.operators add column if not exists password text;
--- alter table public.operators drop column if exists password_hash;
 
 grant select, insert, update, delete on table public.operators to service_role;
-grant usage, select on sequence public.operators_id_seq to service_role;
+grant usage, select on all sequences in schema public to service_role;
+
+insert into public.operators (username, password)
+values ('admin', 'admin')
+on conflict (username) do update
+set password = excluded.password,
+    updated_at = now();
