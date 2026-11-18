@@ -52,14 +52,6 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 </Link>
               );
             })}
-            <a
-              href="http://127.0.0.1:8000/live"
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-md px-3 py-2 text-sm text-[var(--muted)] hover:bg-[var(--accent-soft)] hover:text-[var(--ink)]"
-            >
-              Live
-            </a>
             <button
               type="button"
               onClick={logout}

@@ -5,7 +5,6 @@ import * as auth from "./auth.js";
 import * as botFlow from "./botFlow.js";
 import { botToken, env, telegramMode } from "./config.js";
 import * as db from "./db.js";
-import { hub } from "./hub.js";
 import {
   getBotId,
   getBotSnapshot,
@@ -16,7 +15,6 @@ import {
   stopTelegram,
 } from "./poller.js";
 import * as session from "./session.js";
-import * as store from "./store.js";
 import * as tg from "./tg.js";
 
 function adminHeaders(req: Request) {
@@ -37,25 +35,6 @@ function requireAdminMw(req: Request, _res: Response, next: NextFunction) {
 
 function requireAdminOrThrow(req: Request) {
   return auth.requireAdmin(adminHeaders(req));
-}
-
-function escapeHtml(s: string) {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function cardHtml(it: any) {
-  const text = escapeHtml((it.text || "").trim() || "(no text)");
-  const title = escapeHtml(String(it.chat_title || ""));
-  const who = escapeHtml(String(it.from_name || ""));
-  const when = escapeHtml(String(it.received_at || ""));
-  const kind = escapeHtml(String(it.kind || ""));
-  const uid = escapeHtml(String(it.update_id || ""));
-  return `<article data-id="${uid}"><header><strong>${title}</strong> · ${who} · <span>${kind}</span><br><small>${when}</small></header><pre>${text}</pre></article>`;
 }
 
 async function resolvePostChannel(channel?: string | number | null) {
@@ -85,7 +64,6 @@ export function createApp() {
       endpoints: {
         "GET /health": "server + poller/webhook status",
         "GET /bot": "bot identity",
-        "GET /live": "live incoming viewer",
         "POST /telegram/webhook": "Telegram updates (TELEGRAM_MODE=webhook)",
         "GET /admin/users": "list customers (X-Admin-Token)",
         "GET /admin/channels": "list channels (X-Admin-Token)",
@@ -335,138 +313,6 @@ export function createApp() {
     }
   });
 
-  app.get("/incoming", (req, res) => {
-    const limit = Number(req.query.limit || 50);
-    const items = store.listIncoming(limit);
-    res.json({ ok: true, poller: pollStatus, count: items.length, items });
-  });
-
-  app.delete("/incoming", (_req, res) => {
-    store.clearIncoming();
-    res.json({ ok: true, cleared: true });
-  });
-
-  app.get("/live/stream", (req, res) => {
-    res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.flushHeaders?.();
-
-    const send = (payload: unknown) => {
-      res.write(`data: ${JSON.stringify(payload)}\n\n`);
-    };
-    send({ type: "hello", poller: pollStatus });
-
-    const unsub = hub.subscribe((item) => {
-      send({ type: "message", item, poller: pollStatus });
-    });
-    const ping = setInterval(() => send({ type: "ping", poller: pollStatus }), 25000);
-
-    req.on("close", () => {
-      clearInterval(ping);
-      unsub();
-    });
-  });
-
-  app.get("/live", (_req, res) => {
-    const items = store.listIncoming(40);
-    const body = items.length
-      ? items.map(cardHtml).join("\n")
-      : '<p id="empty" class="empty">No messages yet. Send something in your group/channel…</p>';
-    const err = pollStatus.last_error;
-    const errHtml = err
-      ? `<p id='err' class='err'>Poller error: ${escapeHtml(String(err))}</p>`
-      : "<p id='err' class='err' hidden></p>";
-    const running = pollStatus.running ? "yes" : "no";
-
-    res.type("html").send(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8"/>
-  <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>Live Telegram fetch</title>
-  <style>
-    body { font-family: ui-sans-serif, system-ui, sans-serif; margin: 24px; background: #0f1419; color: #e7ecf3; }
-    h1 { font-size: 1.25rem; margin: 0 0 8px; }
-    .meta { color: #9aa4b2; margin-bottom: 16px; font-size: 0.9rem; }
-    .err { color: #ff8e8e; }
-    .empty { color: #9aa4b2; }
-    .ok { color: #8dde9a; }
-    article { background: #1a2332; border: 1px solid #2b384c; border-radius: 10px; padding: 12px 14px; margin: 10px 0; }
-    article.new { border-color: #3d7ea6; }
-    header { color: #9aa4b2; font-size: 0.85rem; margin-bottom: 8px; }
-    pre { white-space: pre-wrap; word-break: break-word; margin: 0; font-family: inherit; }
-    a { color: #7cb7ff; }
-  </style>
-</head>
-<body>
-  <h1>Live fetch</h1>
-  <p class="meta">
-    Status: <strong id="status" class="ok">connecting…</strong> ·
-    poller: <strong id="poller">${running}</strong> ·
-    echo: <strong id="echo">${pollStatus.echo_enabled ? "on" : "off"}</strong> ·
-    updates: <strong id="seen">${pollStatus.updates_seen || 0}</strong> ·
-    echoed: <strong id="echoed">${pollStatus.echoed || 0}</strong> ·
-    deleted: <strong id="deleted">${pollStatus.deleted || 0}</strong> ·
-    <a href="/incoming">JSON</a>
-  </p>
-  ${errHtml}
-  <p class="meta">
-    Auto-echo: admin posts in channel → bot posts tagged version → <strong>deletes original</strong>.
-    Bot needs channel right: <strong>Delete Messages</strong>. DMs/groups ignored.
-  </p>
-  <div id="feed">${body}</div>
-  <script>
-    function esc(s) {
-      return String(s ?? '').replace(/[&<>"']/g, c => ({
-        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-      })[c]);
-    }
-    function card(it) {
-      const text = esc((it.text || '').trim() || '(no text)');
-      return \`<article class="new" data-id="\${esc(it.update_id)}">
-        <header><strong>\${esc(it.chat_title)}</strong> · \${esc(it.from_name)} ·
-        <span>\${esc(it.kind)}</span><br><small>\${esc(it.received_at)}</small></header>
-        <pre>\${text}</pre></article>\`;
-    }
-    function applyPoller(p) {
-      if (!p) return;
-      document.getElementById('poller').textContent = p.running ? 'yes' : 'no';
-      document.getElementById('echo').textContent = p.echo_enabled ? 'on' : 'off';
-      document.getElementById('seen').textContent = p.updates_seen ?? 0;
-      document.getElementById('echoed').textContent = p.echoed ?? 0;
-      document.getElementById('deleted').textContent = p.deleted ?? 0;
-      const err = document.getElementById('err');
-      if (p.last_error) {
-        err.hidden = false;
-        err.textContent = 'Poller error: ' + p.last_error;
-      } else {
-        err.hidden = true;
-        err.textContent = '';
-      }
-    }
-    const feed = document.getElementById('feed');
-    const status = document.getElementById('status');
-    const es = new EventSource('/live/stream');
-    es.onopen = () => { status.textContent = 'live (push)'; status.className = 'ok'; };
-    es.onerror = () => { status.textContent = 'reconnecting…'; status.className = 'err'; };
-    es.onmessage = (ev) => {
-      let data;
-      try { data = JSON.parse(ev.data); } catch { return; }
-      applyPoller(data.poller);
-      if (data.type !== 'message' || !data.item) return;
-      const empty = document.getElementById('empty');
-      if (empty) empty.remove();
-      const id = String(data.item.update_id ?? '');
-      if (id && feed.querySelector(\`[data-id="\${CSS.escape(id)}"]\`)) return;
-      feed.insertAdjacentHTML('afterbegin', card(data.item));
-    };
-  </script>
-</body>
-</html>`);
-  });
-
   app.post("/post", async (req, res, next) => {
     try {
       const text = String(req.body?.text || "").trim();
@@ -496,7 +342,6 @@ export async function startServer(port: number) {
   const app = createApp();
   const server = app.listen(port, "127.0.0.1", () => {
     console.log(`Ind Protection API on http://127.0.0.1:${port}`);
-    console.log(`Live: http://127.0.0.1:${port}/live`);
     console.log(`Mode: ${pollStatus.mode} · bot @${getBotUsername()}`);
   });
   const shutdown = () => {

@@ -55,12 +55,6 @@ export async function fetchChannels(): Promise<ChannelRow[]> {
   return data.channels || [];
 }
 
-export async function fetchIncoming(limit = 40) {
-  const res = await fetch(`${apiBaseUrl()}/incoming?limit=${limit}`, { cache: "no-store" });
-  if (!res.ok) throw new ApiError(res.status, "Incoming feed failed");
-  return res.json();
-}
-
 export async function revokeChannel(chatId: number) {
   return adminFetch(`/admin/channels/${chatId}`, { method: "DELETE" });
 }

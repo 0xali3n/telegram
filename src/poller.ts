@@ -1,7 +1,6 @@
 import { botToken, echoEnabled, echoMarker, echoSuffix, env, telegramMode } from "./config.js";
 import * as botFlow from "./botFlow.js";
 import * as db from "./db.js";
-import { hub } from "./hub.js";
 import { warmPaymentQr } from "./paymentQr.js";
 import {
   getBotId,
@@ -9,7 +8,6 @@ import {
   getBotUsername,
   setBotIdentity,
 } from "./runtime.js";
-import * as store from "./store.js";
 import * as tg from "./tg.js";
 
 export { getBotId, getBotSnapshot, getBotUsername };
@@ -83,19 +81,11 @@ export async function handleUpdate(token: string, update: any) {
   const msg = update.message;
   if (msg && msg.chat?.type === "private") {
     await botFlow.handlePrivateMessage(token, msg, username);
-    const item = tg.normalizeUpdate(update);
-    if (item && (item.text || "").trim()) {
-      const saved = store.addIncoming(item);
-      hub.publish(saved);
-    }
     return;
   }
 
   const item = tg.normalizeUpdate(update);
   if (!item || !(item.text || "").trim()) return;
-
-  const saved = store.addIncoming(item);
-  hub.publish(saved);
 
   // Only channel posts need the verified-id list (echo)
   const verifiedIds = await verifiedChannelIds();

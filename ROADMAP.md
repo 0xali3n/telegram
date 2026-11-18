@@ -1,7 +1,7 @@
 # Roadmap (locked stack — see ARCHITECTURE.md)
 
 ## Done
-- ✅ Node Express bot API + live `/live` viewer
+- ✅ Node Express bot API
 - ✅ Channel draft → tagline → delete original
 - ✅ Multi-tenant onboarding + access gate
 - ✅ Single Supabase `users` table + `operators`
