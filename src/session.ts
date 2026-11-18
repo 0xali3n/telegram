@@ -4,6 +4,15 @@
  * in the background so button clicks don't wait on the network.
  */
 import * as db from "./db.js";
+import {
+  applyExpiryInPlace,
+  formatPeriod,
+  formatShortDate,
+  isPlanLive,
+  remainingLabel,
+  resolveExpiresAt,
+  resolveStartedAt,
+} from "./plan.js";
 
 type UserRow = Record<string, any>;
 
@@ -31,19 +40,26 @@ function channelsOf(user: UserRow | null | undefined) {
 }
 
 export function bundleFrom(user: UserRow | null) {
+  if (user) applyExpiryInPlace(user);
   const telegramId = user ? Number(user.telegram_id) : 0;
   const channels = channelsOf(user).map((ch) => ({ ...ch, telegram_id: telegramId }));
   // newest first (same as db.listChannels)
   channels.reverse();
-  const sub =
-    user && user.plan_status === "active"
-      ? {
-          telegram_id: telegramId,
-          plan_code: user.selected_plan,
-          status: "active" as const,
-          paid_at: user.paid_at,
-        }
-      : null;
+  const startedAt = resolveStartedAt(user);
+  const expiresAt = resolveExpiresAt(user);
+  const live = isPlanLive(user);
+  const sub = live
+    ? {
+        telegram_id: telegramId,
+        plan_code: user!.selected_plan,
+        status: "active" as const,
+        paid_at: user!.paid_at,
+        started_at: startedAt,
+        expires_at: expiresAt,
+      }
+    : null;
+  const plan = db.PLANS[user?.selected_plan || ""] || null;
+  const slotUsed = channels.filter((c) => c.status === "verified" || c.status === "pending").length;
   return {
     user: user || ({} as UserRow),
     channels,
@@ -53,6 +69,12 @@ export function bundleFrom(user: UserRow | null) {
     sub,
     flow: user?.flow_state || "idle",
     selectedPlan: user?.selected_plan || null,
+    planStartedAt: startedAt,
+    planExpiresAt: expiresAt,
+    daysLeft: expiresAt
+      ? Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86_400_000))
+      : null,
+    channelSlots: { used: slotUsed, max: plan?.max_channels ?? 0 },
   };
 }
 
@@ -76,6 +98,9 @@ export async function ensure(
 ): Promise<UserRow | null> {
   const cached = users.get(telegramId);
   if (cached) {
+    if (applyExpiryInPlace(cached)) {
+      void db.markPlanExpired(telegramId).catch(() => undefined);
+    }
     touchProfile(telegramId, hint?.username, hint?.firstName);
     return cached;
   }
@@ -141,13 +166,18 @@ export function setFlow(telegramId: number, flowState: string, selectedPlan?: st
 export function createSubscription(telegramId: number, planCode: string) {
   const plan = db.PLANS[planCode];
   const user = users.get(telegramId);
+  const renewing = isPlanLive(user || null);
   if (user) {
     user.selected_plan = planCode;
-    user.plan_status = "pending_payment";
+    user.plan_status = renewing ? "active" : "pending_payment";
     user.payment_amount = plan.price_amount;
     user.payment_method = "manual";
     user.payment_status = "pending";
-    user.paid_at = null;
+    if (!renewing) {
+      user.paid_at = null;
+      user.plan_started_at = null;
+      user.plan_expires_at = null;
+    }
     user.updated_at = new Date().toISOString();
   }
   void db.createSubscription(telegramId, planCode).catch(() => undefined);
@@ -209,6 +239,8 @@ async function reloadKeepingLocal(telegramId: number) {
     fresh.payment_amount = mem.payment_amount;
     fresh.payment_method = mem.payment_method;
     fresh.paid_at = mem.paid_at;
+    fresh.plan_started_at = mem.plan_started_at;
+    fresh.plan_expires_at = mem.plan_expires_at;
   }
   users.set(telegramId, fresh);
   return fresh;
@@ -218,7 +250,8 @@ export async function markPaymentSubmitted(telegramId: number) {
   const user = users.get(telegramId);
   if (user) {
     if (!user.selected_plan) return null;
-    user.plan_status = "pending_payment";
+    const renewing = isPlanLive(user);
+    user.plan_status = renewing ? "active" : "pending_payment";
     user.payment_status = "pending";
     user.payment_method = "usdt_trc20";
     user.flow_state = "await_review";
@@ -249,29 +282,24 @@ export async function markChannelVerified(
 export function profileSummary(telegramId: number): string {
   const user = users.get(telegramId);
   if (!user) return "No profile yet. Send /start";
+  applyExpiryInPlace(user);
   const channels = channelsOf(user);
   const plan = db.PLANS[user.selected_plan || ""] || {};
+  const started = resolveStartedAt(user);
+  const expires = resolveExpiresAt(user);
   const lines = [
     "Your profile",
     `Name: ${user.first_name || "—"}`,
     user.username ? `Telegram: @${user.username}` : "Telegram: —",
     `Plan: ${(plan as any).name || user.selected_plan || "—"} (${user.plan_status || "none"})`,
+    `Period: ${formatPeriod(started, expires)}`,
+    `Time left: ${remainingLabel(expires)}`,
     `Payment: ${user.payment_status || "none"}${user.payment_amount != null ? ` · ₹${user.payment_amount}` : ""}`,
   ];
-  if (user.paid_at) {
-    try {
-      lines.push(
-        `Paid: ${new Date(user.paid_at).toLocaleDateString("en-GB", {
-          day: "2-digit",
-          month: "short",
-          year: "numeric",
-        })}`
-      );
-    } catch {
-      lines.push(`Paid: ${String(user.paid_at).slice(0, 10)}`);
-    }
-  }
-  lines.push("Channels:");
+  if (user.paid_at) lines.push(`Last paid: ${formatShortDate(user.paid_at)}`);
+  const max = (plan as any).max_channels || 0;
+  const used = channels.filter((c) => c.status === "verified" || c.status === "pending").length;
+  lines.push(`Channels: ${used}/${max || "—"}`);
   if (!channels.length) lines.push("• none yet");
   else {
     for (const ch of [...channels].reverse()) {

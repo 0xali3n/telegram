@@ -4,6 +4,13 @@ import {
   paymentNetworkLabel as envPaymentNetwork,
   paymentTrc20Address as envPaymentAddress,
 } from "./config.js";
+import {
+  applyExpiryInPlace,
+  isPlanLive,
+  nextPeriodBounds,
+  resolveExpiresAt,
+  resolveStartedAt,
+} from "./plan.js";
 
 export type PaymentSettings = {
   id: number;
@@ -152,7 +159,11 @@ async function saveChannels(telegramId: number, channels: any[]) {
 
 export async function getUser(telegramId: number) {
   const { data } = await getClient().from("users").select("*").eq("telegram_id", telegramId).limit(1);
-  return data?.[0] || null;
+  const user = data?.[0] || null;
+  if (user && applyExpiryInPlace(user)) {
+    void markPlanExpired(telegramId).catch(() => undefined);
+  }
+  return user;
 }
 
 /** One Supabase round-trip for bot UX (subscription + channels). */
@@ -160,15 +171,17 @@ export async function getUserBundle(telegramId: number) {
   const user = await getUser(telegramId);
   const channels = channelsList(user).map((ch) => ({ ...ch, telegram_id: telegramId }));
   channels.reverse();
-  const sub =
-    user && user.plan_status === "active"
-      ? {
-          telegram_id: telegramId,
-          plan_code: user.selected_plan,
-          status: "active" as const,
-          paid_at: user.paid_at,
-        }
-      : null;
+  const live = isPlanLive(user);
+  const sub = live
+    ? {
+        telegram_id: telegramId,
+        plan_code: user!.selected_plan,
+        status: "active" as const,
+        paid_at: user!.paid_at,
+        started_at: resolveStartedAt(user),
+        expires_at: resolveExpiresAt(user),
+      }
+    : null;
   return {
     user: user || null,
     channels,
@@ -208,32 +221,45 @@ export async function setFlow(telegramId: number, flowState: string, selectedPla
   await getClient().from("users").update(payload).eq("telegram_id", telegramId);
 }
 
-export async function createSubscription(telegramId: number, planCode: string) {
-  const plan = PLANS[planCode];
+export async function markPlanExpired(telegramId: number) {
   await getClient()
     .from("users")
-    .update({
-      selected_plan: planCode,
-      plan_status: "pending_payment",
-      payment_amount: plan.price_amount,
-      payment_method: "manual",
-      payment_status: "pending",
-      paid_at: null,
-      updated_at: nowIso(),
-    })
+    .update({ plan_status: "expired", updated_at: nowIso() })
     .eq("telegram_id", telegramId);
+}
+
+export async function createSubscription(telegramId: number, planCode: string) {
+  const plan = PLANS[planCode];
+  const user = await getUser(telegramId);
+  const renewing = isPlanLive(user);
+  const payload: Record<string, unknown> = {
+    selected_plan: planCode,
+    plan_status: renewing ? "active" : "pending_payment",
+    payment_amount: plan.price_amount,
+    payment_method: "manual",
+    payment_status: "pending",
+    updated_at: nowIso(),
+  };
+  if (!renewing) {
+    payload.paid_at = null;
+    payload.plan_started_at = null;
+    payload.plan_expires_at = null;
+  }
+  await getClient().from("users").update(payload).eq("telegram_id", telegramId);
   return telegramId;
 }
 
-/** User tapped “I’ve paid” — waiting for operator approval (not active yet). */
+/** User tapped “I’ve paid” — waiting for operator approval. */
 export async function markPaymentSubmitted(telegramId: number) {
   const user = await getUser(telegramId);
   if (!user) return null;
   if (!user.selected_plan) return null;
+  const renewing = isPlanLive(user);
   await getClient()
     .from("users")
     .update({
-      plan_status: "pending_payment",
+      // Keep live access during renew; first-time buyers stay pending
+      plan_status: renewing ? "active" : "pending_payment",
       payment_status: "pending",
       payment_method: "usdt_trc20",
       flow_state: "await_review",
@@ -243,18 +269,22 @@ export async function markPaymentSubmitted(telegramId: number) {
   return getUser(telegramId);
 }
 
-/** Operator confirms USDT received → plan goes live. */
+/** Operator confirms USDT received → plan goes live / extends 30 days. */
 export async function markSubscriptionPaid(telegramId: number) {
   const user = await getUser(telegramId);
   if (!user) return null;
   if (!user.selected_plan && user.plan_status === "none") return null;
+  const bounds = nextPeriodBounds(user);
+  const hasChannel = channelsList(user).some((c) => c.status === "verified" || c.status === "pending");
   await getClient()
     .from("users")
     .update({
       plan_status: "active",
       payment_status: "paid",
       paid_at: nowIso(),
-      flow_state: "await_verify",
+      plan_started_at: bounds.startedAt,
+      plan_expires_at: bounds.expiresAt,
+      flow_state: hasChannel ? "idle" : "await_verify",
       updated_at: nowIso(),
     })
     .eq("telegram_id", telegramId);
@@ -294,12 +324,14 @@ export async function setChannelPaused(chatId: number, paused: boolean) {
 
 export async function getActiveSubscription(telegramId: number) {
   const user = await getUser(telegramId);
-  if (!user || user.plan_status !== "active") return null;
+  if (!isPlanLive(user)) return null;
   return {
     telegram_id: telegramId,
-    plan_code: user.selected_plan,
+    plan_code: user!.selected_plan,
     status: "active",
-    paid_at: user.paid_at,
+    paid_at: user!.paid_at,
+    started_at: resolveStartedAt(user),
+    expires_at: resolveExpiresAt(user),
   };
 }
 
@@ -365,6 +397,11 @@ export async function listVerifiedChannelIds(): Promise<Set<number>> {
   const { data } = await getClient().from("users").select("*").eq("plan_status", "active");
   const ids = new Set<number>();
   for (const user of data || []) {
+    if (applyExpiryInPlace(user)) {
+      void markPlanExpired(Number(user.telegram_id)).catch(() => undefined);
+      continue;
+    }
+    if (!isPlanLive(user)) continue;
     for (const ch of channelsList(user)) {
       if (ch.paused) continue;
       if (ch.status === "verified" && ch.chat_id != null) ids.add(Number(ch.chat_id));
@@ -408,8 +445,9 @@ export async function listAllChannels() {
   const { data } = await getClient().from("users").select("*").order("updated_at", { ascending: false });
   const out: any[] = [];
   for (const user of data || []) {
+    applyExpiryInPlace(user);
     const tid = Number(user.telegram_id);
-    const active = user.plan_status === "active";
+    const active = isPlanLive(user);
     let chans = channelsList(user);
     if (!chans.length && user.channel_username) {
       chans = [
@@ -447,28 +485,39 @@ export async function adminOverviewStats() {
   // One users table scan → derive customer + channel stats (no N+1)
   const { data } = await getClient().from("users").select("*").order("updated_at", { ascending: false });
   const rows = data || [];
-  const users = rows.map((user) => ({
-    telegram_id: user.telegram_id,
-    username: user.username,
-    first_name: user.first_name,
-    flow_state: user.flow_state,
-    selected_plan: user.selected_plan,
-    plan_status: user.plan_status,
-    payment_status: user.payment_status,
-    payment_amount: user.payment_amount,
-    paid_at: user.paid_at,
-    channel_username: user.channel_username,
-    channel_chat_id: user.channel_chat_id,
-    channel_title: user.channel_title,
-    channel_status: user.channel_status,
-    channel_verified_at: user.channel_verified_at,
-    updated_at: user.updated_at,
-    created_at: user.created_at,
-  }));
+  const users = rows.map((user) => {
+    applyExpiryInPlace(user);
+    const expiresAt = resolveExpiresAt(user);
+    const startedAt = resolveStartedAt(user);
+    return {
+      telegram_id: user.telegram_id,
+      username: user.username,
+      first_name: user.first_name,
+      flow_state: user.flow_state,
+      selected_plan: user.selected_plan,
+      plan_status: user.plan_status,
+      payment_status: user.payment_status,
+      payment_amount: user.payment_amount,
+      paid_at: user.paid_at,
+      plan_started_at: startedAt,
+      plan_expires_at: expiresAt,
+      days_remaining: expiresAt
+        ? Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86_400_000))
+        : null,
+      channel_username: user.channel_username,
+      channel_chat_id: user.channel_chat_id,
+      channel_title: user.channel_title,
+      channel_status: user.channel_status,
+      channel_verified_at: user.channel_verified_at,
+      updated_at: user.updated_at,
+      created_at: user.created_at,
+    };
+  });
   const channels: any[] = [];
   for (const user of rows) {
+    applyExpiryInPlace(user);
     const tid = Number(user.telegram_id);
-    const active = user.plan_status === "active";
+    const active = isPlanLive(user);
     let chans = channelsList(user);
     if (!chans.length && user.channel_username) {
       chans = [

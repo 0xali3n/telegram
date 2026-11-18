@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import type { UserRow } from "@/lib/types";
-import { StatusPill, planTone, channelTone } from "@/components/StatusPill";
+import { StatusPill, planTone, channelTone, daysTone } from "@/components/StatusPill";
 import { MarkPaidButton } from "@/components/MarkPaidButton";
 
 function prettyDate(value?: string | null) {
@@ -16,6 +16,13 @@ function prettyDate(value?: string | null) {
   } catch {
     return String(value).slice(0, 10);
   }
+}
+
+function daysLabel(days?: number | null) {
+  if (days == null) return "—";
+  if (days <= 0) return "expired";
+  if (days === 1) return "1 day left";
+  return `${days} days left`;
 }
 
 export function UsersTable({ users }: { users: UserRow[] }) {
@@ -74,9 +81,9 @@ export function UsersTable({ users }: { users: UserRow[] }) {
             <tr>
               <th className="px-4 py-3 font-medium">Customer</th>
               <th className="px-4 py-3 font-medium">Plan</th>
+              <th className="px-4 py-3 font-medium">Period</th>
               <th className="px-4 py-3 font-medium">Payment</th>
               <th className="px-4 py-3 font-medium">Channel</th>
-              <th className="px-4 py-3 font-medium">Updated</th>
               <th className="px-4 py-3 font-medium text-right">Actions</th>
             </tr>
           </thead>
@@ -106,6 +113,17 @@ export function UsersTable({ users }: { users: UserRow[] }) {
                     </div>
                   </td>
                   <td className="px-4 py-3 align-top">
+                    <div className="text-[var(--muted)]">
+                      {prettyDate(u.plan_started_at)} → {prettyDate(u.plan_expires_at)}
+                    </div>
+                    <div className="mt-1">
+                      <StatusPill
+                        value={daysLabel(u.days_remaining)}
+                        tone={daysTone(u.days_remaining)}
+                      />
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 align-top">
                     <div>
                       {u.payment_status || "—"}
                       {u.payment_amount != null ? ` · ₹${u.payment_amount}` : ""}
@@ -121,17 +139,10 @@ export function UsersTable({ users }: { users: UserRow[] }) {
                       />
                     </div>
                   </td>
-                  <td className="px-4 py-3 align-top text-[var(--muted)]">
-                    {prettyDate(u.updated_at)}
-                  </td>
                   <td className="px-4 py-3 align-top text-right">
                     <MarkPaidButton
                       telegramId={u.telegram_id}
-                      disabled={
-                        u.payment_status === "paid" ||
-                        !u.selected_plan ||
-                        u.plan_status === "active"
-                      }
+                      disabled={u.payment_status !== "pending" || !u.selected_plan}
                     />
                   </td>
                 </tr>

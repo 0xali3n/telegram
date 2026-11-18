@@ -31,6 +31,9 @@ export type UserRow = {
   payment_status?: string | null;
   payment_amount?: number | null;
   paid_at?: string | null;
+  plan_started_at?: string | null;
+  plan_expires_at?: string | null;
+  days_remaining?: number | null;
   channel_username?: string | null;
   channel_chat_id?: number | null;
   channel_title?: string | null;

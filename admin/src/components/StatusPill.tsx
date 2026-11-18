@@ -23,7 +23,15 @@ export function StatusPill({
 export function planTone(status?: string | null) {
   if (status === "active") return "ok" as const;
   if (status === "pending_payment") return "warn" as const;
+  if (status === "expired") return "danger" as const;
   return "neutral" as const;
+}
+
+export function daysTone(days?: number | null) {
+  if (days == null) return "neutral" as const;
+  if (days <= 0) return "danger" as const;
+  if (days <= 5) return "warn" as const;
+  return "ok" as const;
 }
 
 export function channelTone(status?: string | null) {

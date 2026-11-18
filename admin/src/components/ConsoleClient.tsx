@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { ChannelRow, Overview, PendingPayment, UserRow } from "@/lib/types";
-import { StatusPill, planTone, channelTone } from "@/components/StatusPill";
+import { StatusPill, planTone, channelTone, daysTone } from "@/components/StatusPill";
 
 function prettyDate(value?: string | null) {
   if (!value) return "—";
@@ -16,6 +16,13 @@ function prettyDate(value?: string | null) {
   } catch {
     return String(value).slice(0, 10);
   }
+}
+
+function daysLabel(days?: number | null) {
+  if (days == null) return "—";
+  if (days <= 0) return "expired";
+  if (days === 1) return "1 day left";
+  return `${days} days left`;
 }
 
 async function post(path: string) {
@@ -236,6 +243,7 @@ export function ConsoleClient({
               <tr>
                 <th className="px-4 py-3 font-medium">Customer</th>
                 <th className="px-4 py-3 font-medium">Plan</th>
+                <th className="px-4 py-3 font-medium">Period</th>
                 <th className="px-4 py-3 font-medium">Payment</th>
                 <th className="px-4 py-3 font-medium">Channel</th>
                 <th className="px-4 py-3 font-medium text-right">Action</th>
@@ -244,7 +252,7 @@ export function ConsoleClient({
             <tbody>
               {filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-6 text-[var(--muted)]">
+                  <td colSpan={6} className="px-4 py-6 text-[var(--muted)]">
                     No customers.
                   </td>
                 </tr>
@@ -261,6 +269,17 @@ export function ConsoleClient({
                       <div>{u.selected_plan || "—"}</div>
                       <div className="mt-1">
                         <StatusPill value={u.plan_status || "none"} tone={planTone(u.plan_status)} />
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 align-top">
+                      <div className="text-[var(--muted)]">
+                        {prettyDate(u.plan_started_at)} → {prettyDate(u.plan_expires_at)}
+                      </div>
+                      <div className="mt-1">
+                        <StatusPill
+                          value={daysLabel(u.days_remaining)}
+                          tone={daysTone(u.days_remaining)}
+                        />
                       </div>
                     </td>
                     <td className="px-4 py-3 align-top">

@@ -13,6 +13,8 @@ create table if not exists users (
   -- plan
   selected_plan text,                          -- 1ch | 3ch | 5ch
   plan_status text not null default 'none',    -- none | pending_payment | active | expired
+  plan_started_at timestamptz,                 -- current paid period start
+  plan_expires_at timestamptz,                 -- current paid period end (30 days)
 
   -- payment (manual for now; upgrade later)
   payment_amount integer,
