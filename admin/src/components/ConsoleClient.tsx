@@ -59,7 +59,6 @@ export function ConsoleClient({
   const payments = overview.pending_payments || [];
   const channels = overview.channels || [];
   const users = overview.users || [];
-  const ai = overview.ai;
 
   const filteredUsers = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -118,22 +117,6 @@ export function ConsoleClient({
             Paste a channel draft → see cleaned output. Does not post to Telegram.
           </p>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {[
-            { label: "AI", value: ai?.enabled ? "on" : "off" },
-            { label: "Model", value: ai?.model || "—" },
-            { label: "Policy chunks", value: ai?.policy_index?.chunks ?? "—" },
-            { label: "Rewrites", value: ai?.rewrites ?? 0 },
-          ].map((s) => (
-            <div
-              key={s.label}
-              className="border border-[var(--line)] bg-[var(--bg-elevated)] px-4 py-3"
-            >
-              <p className="text-xs uppercase tracking-[0.14em] text-[var(--muted)]">{s.label}</p>
-              <p className="mt-1 truncate font-display text-lg">{String(s.value)}</p>
-            </div>
-          ))}
-        </div>
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="space-y-2 border border-[var(--line)] bg-[var(--bg-elevated)] p-4">
             <label className="text-xs uppercase tracking-[0.14em] text-[var(--muted)]">
@@ -172,16 +155,13 @@ export function ConsoleClient({
               Cleaned (after)
             </label>
             {preview ? (
-              <>
-                <pre className="min-h-[16rem] whitespace-pre-wrap border border-[var(--line)] bg-white px-3 py-2 font-mono text-xs">
-                  {preview.after}
-                </pre>
-                <p className="text-xs text-[var(--muted)]">
-                  risk in: {(preview.before_risk || []).join(", ") || "none"} · risk out:{" "}
-                  {(preview.after_risk || []).join(", ") || "none"} · rag {preview.rag_hits ?? 0}
-                  {preview.scrubbed ? " · scrubbed" : ""}
-                </p>
-              </>
+              <pre className="min-h-[16rem] whitespace-pre-wrap border border-[var(--line)] bg-white px-3 py-2 font-mono text-xs">
+                {preview.after
+                  .replace(/<\/?b>/gi, "")
+                  .replace(/&amp;/g, "&")
+                  .replace(/&lt;/g, "<")
+                  .replace(/&gt;/g, ">")}
+              </pre>
             ) : (
               <p className="px-1 py-10 text-sm text-[var(--muted)]">
                 Run AI clean to show before → after for the client.
