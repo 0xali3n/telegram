@@ -1,3 +1,4 @@
+import * as brand from "./brand.js";
 import * as db from "./db.js";
 import {
   formatPeriod,
@@ -22,11 +23,6 @@ type ReplyMarkup = { inline_keyboard: InlineButton[][] };
 
 const CHANNEL_RE = /(?:https?:\/\/)?t\.me\/([A-Za-z0-9_]+)|@([A-Za-z0-9_]+)/;
 
-const BOT_COMMANDS = [
-  { command: "start", description: "Open Ind Protection" },
-  { command: "cancel", description: "Cancel current step" },
-];
-
 const CHANNEL_ADMIN_RIGHTS = [
   "change_info",
   "post_messages",
@@ -49,7 +45,11 @@ const CHANNEL_ADMIN_RIGHTS = [
 const uiMsgs = new Map<number, number[]>();
 
 export async function registerBotCommands(token: string): Promise<void> {
-  await tg.setMyCommands(token, BOT_COMMANDS);
+  await Promise.all([
+    tg.setMyCommands(token, brand.BOT_COMMANDS),
+    tg.setMyShortDescription(token, brand.BOT_SHORT_DESCRIPTION).catch(() => undefined),
+    tg.setMyDescription(token, brand.BOT_DESCRIPTION).catch(() => undefined),
+  ]);
 }
 
 function kb(rows: InlineButton[][]): ReplyMarkup {
@@ -63,7 +63,10 @@ function addUrl(botUsername: string): string {
 function plansKb(): ReplyMarkup {
   return kb(
     Object.entries(db.PLANS).map(([code, plan]) => [
-      { text: `${plan.name}  ·  ${plan.price_label}`, callback_data: `plan:${code}` },
+      {
+        text: `🛡 ${plan.name}  ·  ${plan.price_label}`,
+        callback_data: `plan:${code}`,
+      },
     ])
   );
 }
@@ -75,28 +78,28 @@ function homeGuestKb(): ReplyMarkup {
 function homeMenuKb(current: Awaited<ReturnType<typeof state>>): ReplyMarkup {
   const rows: InlineButton[][] = [
     [
-      { text: "Status", callback_data: "flow:home" },
-      { text: "Profile", callback_data: "flow:profile" },
+      { text: "📊 Status", callback_data: "flow:home" },
+      { text: "👤 Profile", callback_data: "flow:profile" },
     ],
   ];
 
   if (current.sub) {
     const actions: InlineButton[] = [
-      { text: "Buy / renew", callback_data: "flow:plans" },
+      { text: "🔄 Buy / renew", callback_data: "flow:plans" },
     ];
     const max = current.channelSlots.max || 0;
     if (max > 0 && current.channelSlots.used < max) {
-      actions.push({ text: "Add channel", callback_data: "flow:add_channel" });
+      actions.push({ text: "➕ Add channel", callback_data: "flow:add_channel" });
     }
     rows.push(actions);
     if (max > 0 && current.channelSlots.used >= max) {
-      rows.push([{ text: "Need more channels? Upgrade", callback_data: "flow:plans" }]);
+      rows.push([{ text: "⬆ Upgrade for more channels", callback_data: "flow:plans" }]);
     }
     return kb(rows);
   }
 
   if (current.user.plan_status === "expired") {
-    rows.push([{ text: "Renew plan", callback_data: "flow:plans" }]);
+    rows.push([{ text: "🔄 Renew protection", callback_data: "flow:plans" }]);
     return kb(rows);
   }
 
@@ -104,16 +107,16 @@ function homeMenuKb(current: Awaited<ReturnType<typeof state>>): ReplyMarkup {
   return kb(rows);
 }
 
-/** @deprecated use homeMenuKb — kept as alias for connect success screens */
+/** Alias for connect-success screens */
 function homeLiveKb(): ReplyMarkup {
   return kb([
     [
-      { text: "Status", callback_data: "flow:home" },
-      { text: "Profile", callback_data: "flow:profile" },
+      { text: "📊 Status", callback_data: "flow:home" },
+      { text: "👤 Profile", callback_data: "flow:profile" },
     ],
     [
-      { text: "Buy / renew", callback_data: "flow:plans" },
-      { text: "Add channel", callback_data: "flow:add_channel" },
+      { text: "🔄 Buy / renew", callback_data: "flow:plans" },
+      { text: "➕ Add channel", callback_data: "flow:add_channel" },
     ],
   ]);
 }
@@ -136,12 +139,12 @@ function paymentKb(address: string): ReplyMarkup {
 function connectKb(botUsername: string, showVerify = false): ReplyMarkup {
   const rows: InlineButton[][] = [[{ text: "➕ Add me to your channel", url: addUrl(botUsername) }]];
   if (showVerify) rows.push([{ text: "Check connection", callback_data: "verify:channel" }]);
-  rows.push([{ text: "Home", callback_data: "flow:home" }]);
+  rows.push([{ text: "🏠 Home", callback_data: "flow:home" }]);
   return kb(rows);
 }
 
 function reviewKb(): ReplyMarkup {
-  return kb([[{ text: "Home", callback_data: "flow:home" }]]);
+  return kb([[{ text: "🏠 Home", callback_data: "flow:home" }]]);
 }
 
 function parseChannelUsername(text: string): string | null {
@@ -247,10 +250,10 @@ function planStatusBlock(current: Awaited<ReturnType<typeof state>>): string {
   const started = current.planStartedAt || resolveStartedAt(current.user);
   const expires = current.planExpiresAt || resolveExpiresAt(current.user);
   const slots = current.channelSlots;
-  const lines: string[] = ["📋 <b>Your plan</b>"];
+  const lines: string[] = [brand.RULE, "📋 <b>Your protection</b>"];
 
   if (!current.selectedPlan && current.user.plan_status === "none") {
-    lines.push("No plan yet");
+    lines.push("No plan yet — tap Get protection to start.");
     return lines.join("\n");
   }
 
@@ -264,10 +267,10 @@ function planStatusBlock(current: Awaited<ReturnType<typeof state>>): string {
 
   lines.push(`${plan?.name || current.selectedPlan || "Plan"} · ${status}`);
   if (started || expires) {
-    lines.push(`${formatPeriod(started, expires)}`);
+    lines.push(`📅 ${formatPeriod(started, expires)}`);
     lines.push(`⏱ ${remainingLabel(expires)}`);
   }
-  if (slots.max) lines.push(`Channels ${slots.used}/${slots.max}`);
+  if (slots.max) lines.push(`📡 Channels ${slots.used}/${slots.max}`);
 
   const bits: string[] = [];
   for (const c of current.verified) bits.push(`@${c.username} ✓`);
@@ -276,26 +279,31 @@ function planStatusBlock(current: Awaited<ReturnType<typeof state>>): string {
   if (bits.length) lines.push(bits.join(" · "));
 
   if (current.user.payment_status === "pending" && current.sub) {
-    lines.push(`Renewal in review · ₹${current.user.payment_amount ?? "—"}`);
+    lines.push(`🔄 Renewal in review · ₹${current.user.payment_amount ?? "—"}`);
   }
   return lines.join("\n");
 }
 
 function introText(current: Awaited<ReturnType<typeof state>>): { text: string; markup: ReplyMarkup } {
-  const brand = `<b>Ind Protection</b>\nYou draft → I publish a clean post with your tagline → draft removed.\nSports · news · analysis.`;
+  const known =
+    Boolean(current.sub) ||
+    current.user.plan_status === "expired" ||
+    current.user.payment_status === "pending" ||
+    current.flow !== "idle";
+  const head = brand.heroBanner(known);
   const status = planStatusBlock(current);
   const menu = homeMenuKb(current);
 
   if (current.verified.length && current.sub) {
     return {
-      text: `${brand}\n\n${status}\n\nPost a short draft in your channel — I handle the rest.`,
+      text: `${head}\n\n${status}\n\n${brand.activeCta()}`,
       markup: menu,
     };
   }
 
   if (current.paused.length && current.sub) {
     return {
-      text: `${brand}\n\n${status}\n\n⏸ Automation paused. Ask support to resume.`,
+      text: `${head}\n\n${status}\n\n${brand.pausedCta()}`,
       markup: menu,
     };
   }
@@ -307,21 +315,21 @@ function introText(current: Awaited<ReturnType<typeof state>>): { text: string; 
     const plan = db.PLANS[current.selectedPlan || ""];
     const ch = current.user.channel_username ? `@${current.user.channel_username}` : "your channel";
     return {
-      text: `${brand}\n\n${status}\n\n⏳ <b>Payment under review</b>\n${ch} · ${plan?.name || "Plan"} · ₹${current.user.payment_amount || plan?.price_amount || "—"}\nWe’ll unlock as soon as USDT is confirmed.`,
+      text: `${head}\n\n${status}\n\n⏳ <b>Payment under review</b>\n${ch} · ${plan?.name || "Plan"} · ₹${current.user.payment_amount || plan?.price_amount || "—"}\nWe’ll unlock as soon as USDT is confirmed.`,
       markup: reviewKb(),
     };
   }
 
   if (current.sub && current.pending.length) {
     return {
-      text: `${brand}\n\n${status}\n\nConnect <b>@${current.pending[0].username}</b> — add me with all admin toggles ON.`,
+      text: `${head}\n\n${status}\n\n${brand.connectPrompt(current.pending[0].username)}`,
       markup: connectKb(getBotUsername(), true),
     };
   }
 
   if (current.sub && !current.channels.length) {
     return {
-      text: `${brand}\n\n${status}\n\nSend your channel:\n<code>@mychannel</code> or t.me link`,
+      text: `${head}\n\n${status}\n\n📡 Send your channel:\n<code>@mychannel</code> or t.me link`,
       markup: channelPromptKb(),
     };
   }
@@ -329,7 +337,7 @@ function introText(current: Awaited<ReturnType<typeof state>>): { text: string; 
   if (current.flow === "await_channel" || current.flow === "await_add_channel") {
     const plan = db.PLANS[current.selectedPlan || ""];
     return {
-      text: `${brand}\n\n${status}\n\n📦 Send channel for <b>${plan?.name || "plan"}</b>:\n<code>@mychannel</code>`,
+      text: `${head}\n\n${status}\n\n📦 Send channel for <b>${plan?.name || "plan"}</b>:\n<code>@mychannel</code>`,
       markup: channelPromptKb(),
     };
   }
@@ -337,24 +345,27 @@ function introText(current: Awaited<ReturnType<typeof state>>): { text: string; 
   if (current.flow === "await_payment") {
     const plan = db.PLANS[current.selectedPlan || ""];
     return {
-      text: `${brand}\n\n${status}\n\n💳 Finish payment for <b>${plan?.name || "plan"}</b>.`,
+      text: `${head}\n\n${status}\n\n💳 Finish payment for <b>${plan?.name || "plan"}</b> to activate your shield.`,
       markup: kb([
-        [{ text: "Open payment", callback_data: "flow:pay" }],
-        [{ text: "Home", callback_data: "flow:home" }],
+        [{ text: "💳 Open payment", callback_data: "flow:pay" }],
+        [{ text: "🏠 Home", callback_data: "flow:home" }],
       ]),
     };
   }
 
   if (current.user.plan_status === "expired") {
     return {
-      text: `${brand}\n\n${status}\n\nYour month ended. Renew to keep protection on.`,
-      markup: kb([[{ text: "Renew plan", callback_data: "flow:plans" }]]),
+      text: `${head}\n\n${status}\n\n${brand.expiredCta()}`,
+      markup: kb([[{ text: "🔄 Renew protection", callback_data: "flow:plans" }]]),
     };
   }
 
   return {
-    text: `${brand}\n\n${status}\n\nChoose a plan to protect your channel:`,
-    markup: plansKb(),
+    text: `${head}\n\n${status}\n\n${brand.guestCta()}`,
+    markup: kb([
+      [{ text: "🛡 Get protection", callback_data: "flow:plans" }],
+      ...plansKb().inline_keyboard,
+    ]),
   };
 }
 
@@ -375,14 +386,11 @@ async function showPlans(
 ): Promise<void> {
   const current = await state(telegramId);
   const renew = Boolean(current.sub);
-  const head = renew
-    ? `<b>Buy / renew</b>\nEach plan is <b>30 days</b>. Renewing while active extends from your current end date.`
-    : `<b>Choose your plan</b>\nEach plan is <b>30 days</b> from approval.`;
   await present(
     token,
     telegramId,
-    `${head}\n\n${planStatusBlock(current)}\n\nTap a plan:`,
-    kb([...plansKb().inline_keyboard, [{ text: "Home", callback_data: "flow:home" }]]),
+    `${brand.plansIntro(renew)}\n\n${planStatusBlock(current)}\n\n👇 Tap a plan:`,
+    kb([...plansKb().inline_keyboard, [{ text: "🏠 Home", callback_data: "flow:home" }]]),
     { replaceMessageId }
   );
 }
@@ -465,20 +473,15 @@ async function showPayment(
   const address = pay.trc20_address;
   const network = pay.network_label;
   const renew = Boolean(current.sub);
-  const caption = [
-    renew ? `<b>Renewal payment</b>` : `<b>Payment locked</b>`,
-    `${channel ? `@${channel}  ·  ` : ""}${plan.name}  ·  <b>₹${plan.price_amount}</b>  ·  30 days`,
-    renew && current.planExpiresAt
-      ? `Current end: ${formatShortDate(current.planExpiresAt)} → extends +30 days after approval`
-      : `Period starts when payment is approved`,
-    ``,
-    `Send <b>${network}</b> (amount matching ₹${plan.price_amount}) to:`,
-    `<code>${address}</code>`,
-    ``,
-    `1. Scan QR or copy address`,
-    `2. Pay from your wallet`,
-    `3. Tap <b>I’ve paid</b> — our team confirms`,
-  ].join("\n");
+  const caption = brand.paymentCaption({
+    renew,
+    channel,
+    planName: plan.name,
+    amount: plan.price_amount,
+    network,
+    address,
+    currentEnd: renew && current.planExpiresAt ? formatShortDate(current.planExpiresAt) : null,
+  });
 
   try {
     const qr = await getPaymentQr(address);
@@ -510,7 +513,7 @@ async function showConnect(
   await present(
     token,
     telegramId,
-    `<b>Last step</b>\nAdd me to ${username ? `@${username}` : "your channel"} with <b>all admin toggles ON</b>.\nI’ll connect automatically.`,
+    brand.connectPrompt(username),
     connectKb(botUsername, true),
     { replaceMessageId }
   );
@@ -634,11 +637,17 @@ export async function notifyPaymentApproved(
   await present(
     token,
     telegramId,
-    `✅ <b>Payment confirmed</b>\n${plan?.name || "Plan"} · Active\n${period}\n⏱ ${left}\n\n${
+    [
+      `✅ <b>Protection unlocked</b>`,
+      brand.RULE,
+      `${plan?.name || "Plan"} · 🟢 Active`,
+      `📅 ${period}`,
+      `⏱ ${left}`,
+      "",
       needsConnect
-        ? "Add me to your channel with all admin toggles ON."
-        : "You’re set — post a short draft in your channel."
-    }`,
+        ? brand.connectPrompt(current.pending[0]?.username || current.user.channel_username)
+        : brand.activeCta(),
+    ].join("\n"),
     needsConnect ? connectKb(botUsername, true) : homeMenuKb(current)
   );
 }
@@ -824,7 +833,15 @@ export async function handleCallback(
     await present(
       token,
       telegramId,
-      `✨ <b>${plan.name}</b>\n${plan.price_label} · 30 days\n\nSend your channel link now:\n<code>@mychannel</code>\nor t.me/yourchannel`,
+      [
+        `✨ <b>${plan.name}</b> selected`,
+        brand.RULE,
+        `${plan.price_label} · 30 days of protection`,
+        "",
+        "📡 Send your channel link:",
+        "<code>@mychannel</code>",
+        "or t.me/yourchannel",
+      ].join("\n"),
       channelPromptKb(),
       { replaceMessageId: msgId }
     );

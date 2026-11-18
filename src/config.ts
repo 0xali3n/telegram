@@ -41,11 +41,11 @@ export function echoEnabled(): boolean {
 }
 
 export function echoSuffix(): string {
-  return env("ECHO_SUFFIX", "\\n\\n— Ind Protection (auto)").replace(/\\n/g, "\n");
+  return env("ECHO_SUFFIX", "\\n\\n🛡 Ind Protection").replace(/\\n/g, "\n");
 }
 
 export function echoMarker(): string {
-  return env("ECHO_MARKER", "— Ind Protection (auto)");
+  return env("ECHO_MARKER", "🛡 Ind Protection");
 }
 
 /** Env fallback only — live wallet lives in Supabase `payment_settings`. */

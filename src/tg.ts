@@ -119,6 +119,14 @@ export async function setMyCommands(token: string, commands: unknown[]) {
   return apiCall(token, "setMyCommands", { commands });
 }
 
+export async function setMyDescription(token: string, description: string) {
+  return apiCall(token, "setMyDescription", { description });
+}
+
+export async function setMyShortDescription(token: string, description: string) {
+  return apiCall(token, "setMyShortDescription", { short_description: description });
+}
+
 export async function getChat(token: string, chatId: string | number) {
   return apiCall(token, "getChat", { chat_id: chatId });
 }
