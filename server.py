@@ -12,14 +12,36 @@ import asyncio
 import html
 import json
 from contextlib import asynccontextmanager
+import os
+import secrets
+from typing import Optional, Union
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+import bot_flow
+import db
 import store
 import tg
 from hub import hub
+
+
+def _admin_token() -> str:
+    tg.load_env()
+    token = os.environ.get("ADMIN_API_TOKEN", "").strip()
+    if not token:
+        raise HTTPException(
+            status_code=500,
+            detail="ADMIN_API_TOKEN missing in .env",
+        )
+    return token
+
+
+def _require_admin(x_admin_token: Optional[str]) -> None:
+    expected = _admin_token()
+    if not x_admin_token or not secrets.compare_digest(x_admin_token, expected):
+        raise HTTPException(status_code=401, detail="Invalid admin token")
 
 _poll_task: asyncio.Task | None = None
 _poll_status = {
@@ -29,36 +51,25 @@ _poll_status = {
     "echoed": 0,
     "deleted": 0,
     "echo_enabled": True,
+    "allowed_joins": 0,
+    "left_unauthorized": 0,
 }
 
 
-def _is_destination_chat(item: dict, dest_chat_id: str) -> bool:
-    """True if this update came from the channel we post into."""
-    dest = dest_chat_id.lstrip("@").lower()
-    username = (item.get("chat_username") or "").lower()
-    if username and username == dest:
-        return True
-    if str(item.get("chat_id")) == str(dest_chat_id):
-        return True
-    return False
-
-
-def _should_echo(item: dict, bot_id: int, dest_chat_id: str) -> bool:
-    """Only rewrite short posts that humans/admins put in the target channel."""
+def _should_echo(item: dict, bot_id: int, verified_ids: set[int]) -> bool:
+    """Only rewrite posts in Supabase-verified paid channels."""
     if not tg.echo_enabled():
         return False
     text = (item.get("text") or "").strip()
     if not text:
         return False
-    # Channel only — ignore DMs / groups
     if item.get("chat_type") != "channel":
         return False
-    if not _is_destination_chat(item, dest_chat_id):
+    chat_id = item.get("chat_id")
+    if chat_id is None or int(chat_id) not in verified_ids:
         return False
-    # Never re-echo our own rewritten posts (loop break)
     if tg.echo_marker() in text:
         return False
-    # Ignore posts from bots (including this bot)
     if item.get("from_is_bot") or item.get("from_id") == bot_id:
         return False
     return True
@@ -71,16 +82,19 @@ def _build_echo_text(item: dict) -> str:
 
 
 async def _poll_loop() -> None:
-    """One Telegram long-poll loop covers ALL groups/channels for this bot."""
+    """One Telegram long-poll loop: bot chat onboarding + channel auto-echo."""
     offset: int | None = None
     _poll_status["running"] = True
     _poll_status["last_error"] = None
 
     try:
-        token, dest = tg.settings()
+        db.init_db()
+        token = tg.bot_token()
         await asyncio.to_thread(tg.delete_webhook, token)
         me = await asyncio.to_thread(tg.get_me, token)
         bot_id = int(me["id"])
+        bot_username = me.get("username") or "Ind_ProtectionBot"
+        await asyncio.to_thread(bot_flow.register_bot_commands, token)
     except Exception as exc:  # noqa: BLE001
         _poll_status["last_error"] = str(exc)
         _poll_status["running"] = False
@@ -88,12 +102,53 @@ async def _poll_loop() -> None:
 
     while True:
         try:
-            token, dest = tg.settings()
+            token = tg.bot_token()
             _poll_status["echo_enabled"] = tg.echo_enabled()
+            verified_ids = db.list_verified_channel_ids()
+            _poll_status["verified_channels"] = len(verified_ids)
             updates = await asyncio.to_thread(tg.get_updates, token, offset, 25)
             for update in updates:
                 offset = int(update["update_id"]) + 1
                 _poll_status["updates_seen"] += 1
+
+                # Bot added/removed from a channel
+                if update.get("my_chat_member"):
+                    result = await bot_flow.handle_my_chat_member(
+                        token, update, bot_id
+                    )
+                    if result.get("action") == "allowed":
+                        _poll_status["allowed_joins"] = (
+                            _poll_status.get("allowed_joins", 0) + 1
+                        )
+                    elif result.get("action") == "left_unauthorized":
+                        _poll_status["left_unauthorized"] = (
+                            _poll_status.get("left_unauthorized", 0) + 1
+                        )
+                        if result.get("leave_error"):
+                            _poll_status["last_error"] = (
+                                f"leave failed: {result['leave_error']}"
+                            )
+                    continue
+
+                # Button taps in private chat
+                if update.get("callback_query"):
+                    await bot_flow.handle_callback(
+                        token, update["callback_query"], bot_username
+                    )
+                    continue
+
+                # Private chat text (/start, channel link, etc.)
+                msg = update.get("message")
+                if msg and (msg.get("chat") or {}).get("type") == "private":
+                    await bot_flow.handle_private_message(token, msg, bot_username)
+                    # still show on /live if text
+                    item = tg.normalize_update(update)
+                    if item and (item.get("text") or "").strip():
+                        saved = store.add_incoming(item)
+                        hub.publish(saved)
+                    continue
+
+                # Channel posts → live feed + optional auto rewrite
                 item = tg.normalize_update(update)
                 if not item or not (item.get("text") or "").strip():
                     continue
@@ -101,10 +156,11 @@ async def _poll_loop() -> None:
                 saved = store.add_incoming(item)
                 hub.publish(saved)
 
-                if _should_echo(item, bot_id, dest):
+                if _should_echo(item, bot_id, verified_ids):
                     out = _build_echo_text(item)
-                    # 1) post tagged version  2) delete the admin's original short post
-                    await asyncio.to_thread(tg.send_message, token, dest, out)
+                    # Post back into THE SAME channel (from Supabase verified list)
+                    target_chat = item["chat_id"]
+                    await asyncio.to_thread(tg.send_message, token, target_chat, out)
                     try:
                         await asyncio.to_thread(
                             tg.delete_message,
@@ -114,7 +170,6 @@ async def _poll_loop() -> None:
                         )
                         _poll_status["deleted"] = _poll_status.get("deleted", 0) + 1
                     except Exception as del_exc:  # noqa: BLE001
-                        # Keep going even if delete fails (usually missing Delete Messages right)
                         _poll_status["last_error"] = f"posted ok, delete failed: {del_exc}"
                     _poll_status["echoed"] += 1
 
@@ -129,6 +184,7 @@ async def _poll_loop() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _poll_task
+    db.init_db()
     _poll_task = asyncio.create_task(_poll_loop())
     yield
     if _poll_task:
@@ -141,11 +197,29 @@ async def lifespan(_app: FastAPI):
     _poll_status["running"] = False
 
 
-app = FastAPI(title="Telegram Channel Poster", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="Telegram Channel Poster", version="0.5.0", lifespan=lifespan)
 
 
 class PostBody(BaseModel):
     text: str = Field(..., min_length=1, description="Message to post to the channel")
+    # Prefer numeric chat_id or @username from Supabase-verified channels
+    channel: Optional[Union[str, int]] = Field(
+        default=None,
+        description="@channel or numeric chat_id (from Supabase). If omitted, uses first verified channel.",
+    )
+
+
+def _resolve_post_channel(channel: Optional[Union[str, int]]) -> Union[str, int]:
+    """Resolve target channel from request or Supabase verified list."""
+    if channel is not None and str(channel).strip():
+        return channel
+    verified = db.list_verified_channel_ids()
+    if not verified:
+        raise ValueError(
+            "No verified channels in Supabase yet. Complete bot /start → verify first, "
+            "or pass channel=@username in the request body."
+        )
+    return next(iter(verified))
 
 
 def _card_html(it: dict) -> str:
@@ -175,8 +249,69 @@ def root():
             "GET /bot": "bot identity check",
             "POST /post": "post JSON {text: ...} to channel",
             "POST /post-draft": "post posts/draft.txt to channel",
+            "GET /admin/channels": "list channels (X-Admin-Token)",
+            "DELETE /admin/channels/{chat_id}": "revoke + leave channel",
         },
     }
+
+
+@app.get("/admin/channels")
+def admin_list_channels(x_admin_token: Optional[str] = Header(default=None)):
+    _require_admin(x_admin_token)
+    channels = db.list_all_channels()
+    enriched = []
+    for ch in channels:
+        sub = db.get_active_subscription(int(ch["telegram_id"]))
+        enriched.append(
+            {
+                **ch,
+                "has_active_subscription": bool(sub),
+                "allowed_now": bool(
+                    ch.get("chat_id")
+                    and db.is_channel_allowed(int(ch["chat_id"]), ch.get("username"))
+                )
+                if ch.get("chat_id")
+                else ch.get("status") == "pending" and bool(sub),
+            }
+        )
+    return {"ok": True, "count": len(enriched), "channels": enriched}
+
+
+@app.delete("/admin/channels/{chat_id}")
+def admin_revoke_channel(
+    chat_id: int,
+    x_admin_token: Optional[str] = Header(default=None),
+):
+    """Revoke channel in Supabase and make the bot leave."""
+    _require_admin(x_admin_token)
+    revoked = db.revoke_channel(chat_id=chat_id)
+    left = False
+    leave_error = None
+    try:
+        tg.leave_chat(tg.bot_token(), chat_id)
+        left = True
+    except Exception as exc:  # noqa: BLE001
+        leave_error = str(exc)
+    return {
+        "ok": True,
+        "revoked": revoked,
+        "left": left,
+        "leave_error": leave_error,
+    }
+
+
+@app.post("/admin/channels/{chat_id}/leave")
+def admin_leave_channel(
+    chat_id: int,
+    x_admin_token: Optional[str] = Header(default=None),
+):
+    """Force bot to leave a channel (does not change DB unless already revoked)."""
+    _require_admin(x_admin_token)
+    try:
+        tg.leave_chat(tg.bot_token(), chat_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"ok": True, "left": True, "chat_id": chat_id}
 
 
 @app.get("/health")
@@ -187,12 +322,15 @@ def health():
 @app.get("/bot")
 def bot_info():
     try:
-        token, chat_id = tg.settings()
+        token = tg.bot_token()
         me = tg.get_me(token)
+        verified_ids = sorted(db.list_verified_channel_ids())
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Supabase error: {exc}") from exc
 
     return {
         "ok": True,
@@ -201,7 +339,7 @@ def bot_info():
             "username": me.get("username"),
             "name": me.get("first_name"),
         },
-        "channel": chat_id,
+        "supabase_verified_channels": verified_ids,
         "poller": _poll_status,
     }
 
@@ -362,7 +500,8 @@ def live():
 @app.post("/post")
 def post_message(body: PostBody):
     try:
-        token, chat_id = tg.settings()
+        token = tg.bot_token()
+        chat_id = _resolve_post_channel(body.channel)
         msg = tg.send_message(token, chat_id, body.text)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -373,12 +512,13 @@ def post_message(body: PostBody):
 
 
 @app.post("/post-draft")
-def post_draft():
+def post_draft(channel: Optional[str] = None):
     if not tg.DRAFT.exists():
         raise HTTPException(status_code=404, detail=f"Missing {tg.DRAFT}")
     text = tg.DRAFT.read_text(encoding="utf-8")
     try:
-        token, chat_id = tg.settings()
+        token = tg.bot_token()
+        chat_id = _resolve_post_channel(channel)
         msg = tg.send_message(token, chat_id, text)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

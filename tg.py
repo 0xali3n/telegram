@@ -24,14 +24,22 @@ def load_env(path: Path = ENV_FILE) -> None:
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
-def settings() -> tuple[str, str]:
+def bot_token() -> str:
+    """Only secret needed from .env for Telegram. Channels come from Supabase."""
     load_env()
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.environ.get("TELEGRAM_CHANNEL_ID", "").strip()
     if not token or token.startswith("123456789"):
         raise ValueError("Missing TELEGRAM_BOT_TOKEN in .env")
-    if not chat_id or chat_id == "@your_channel_username":
-        raise ValueError("Missing TELEGRAM_CHANNEL_ID in .env")
+    return token
+
+
+def settings() -> tuple[str, str | None]:
+    """Back-compat: token + optional legacy channel (prefer Supabase channels)."""
+    load_env()
+    token = bot_token()
+    chat_id = os.environ.get("TELEGRAM_CHANNEL_ID", "").strip() or None
+    if chat_id == "@your_channel_username":
+        chat_id = None
     return token, chat_id
 
 
@@ -82,21 +90,78 @@ def get_me(token: str) -> dict:
     return api_call(token, "getMe", {})
 
 
-def send_message(token: str, chat_id: str, text: str) -> dict:
+def send_message(
+    token: str,
+    chat_id: str | int,
+    text: str,
+    reply_markup: dict | None = None,
+    parse_mode: str | None = None,
+) -> dict:
     text = text.strip()
     if not text:
         raise ValueError("text is empty")
     if len(text) > 4096:
         raise ValueError(f"text is {len(text)} chars; Telegram max is 4096")
+    payload: dict = {
+        "chat_id": chat_id,
+        "text": text,
+        "disable_web_page_preview": True,
+    }
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
+    return api_call(token, "sendMessage", payload)
+
+
+def answer_callback_query(token: str, callback_query_id: str, text: str | None = None) -> dict:
+    payload: dict = {"callback_query_id": callback_query_id}
+    if text:
+        payload["text"] = text
+    return api_call(token, "answerCallbackQuery", payload)
+
+
+def set_my_commands(token: str, commands: list) -> dict:
+    """Register slash-command menu (shows when user types /)."""
+    return api_call(token, "setMyCommands", {"commands": commands})
+
+
+def edit_message_text(
+    token: str,
+    chat_id: str | int,
+    message_id: int,
+    text: str,
+    reply_markup: dict | None = None,
+    parse_mode: str | None = None,
+) -> dict:
+    payload: dict = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": text.strip(),
+        "disable_web_page_preview": True,
+    }
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
+    return api_call(token, "editMessageText", payload)
+
+
+def get_chat(token: str, chat_id: str | int) -> dict:
+    return api_call(token, "getChat", {"chat_id": chat_id})
+
+
+def get_chat_member(token: str, chat_id: str | int, user_id: int) -> dict:
     return api_call(
         token,
-        "sendMessage",
-        {
-            "chat_id": chat_id,
-            "text": text,
-            "disable_web_page_preview": False,
-        },
+        "getChatMember",
+        {"chat_id": chat_id, "user_id": user_id},
     )
+
+
+def leave_chat(token: str, chat_id: str | int) -> dict:
+    """Leave a channel/group. Used when an unpaid user adds the bot."""
+    return api_call(token, "leaveChat", {"chat_id": chat_id})
 
 
 def delete_message(token: str, chat_id: str | int, message_id: int) -> dict:
@@ -119,7 +184,14 @@ def get_updates(token: str, offset: int | None = None, timeout: int = 25) -> lis
     """Long-poll Telegram for new messages / channel posts."""
     payload: dict = {
         "timeout": timeout,
-        "allowed_updates": ["message", "channel_post", "edited_message", "edited_channel_post"],
+        "allowed_updates": [
+            "message",
+            "channel_post",
+            "edited_message",
+            "edited_channel_post",
+            "callback_query",
+            "my_chat_member",
+        ],
     }
     if offset is not None:
         payload["offset"] = offset

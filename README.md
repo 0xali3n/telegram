@@ -8,7 +8,20 @@ Sports / news / analysis only. No betting or gambling funnels.
 - Packages installed (`fastapi`, `uvicorn`, `pydantic`)
 - `.env` with bot token + `@ind_protection`
 - `start.sh` to run the always-on server
-- Manual script + API endpoints working
+- SQLite DB at `data/app.db` (users, plans, channels, payments)
+- Bot onboarding in private chat + channel auto-echo
+
+## Bot user flow (private chat with the bot)
+
+1. Open **@Ind_ProtectionBot** → **Start**
+2. Choose a plan (1 / 3 / 5 channels)
+3. Send channel `@username` or `t.me/...`
+4. Tap **I've paid** (payment stub for now)
+5. Tap **Add bot to my channel** → grant Post + Delete
+6. Tap **Verify**
+7. `/profile` anytime
+
+Automation runs on verified channels (and still on `.env` channel).
 
 ## Start the server (Terminal 1)
 

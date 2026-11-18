@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 1: manually post posts/draft.txt to a Telegram channel."""
+"""Post posts/draft.txt to a Supabase-verified channel (or pass @channel)."""
 
 from __future__ import annotations
 
@@ -10,12 +10,24 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import db
 import tg
 
 
 def main() -> None:
+    channel_arg = sys.argv[1] if len(sys.argv) > 1 else None
     try:
-        token, chat_id = tg.settings()
+        token = tg.bot_token()
+        if channel_arg:
+            chat_id = channel_arg
+        else:
+            verified = db.list_verified_channel_ids()
+            if not verified:
+                raise ValueError(
+                    "No verified channels in Supabase. "
+                    "Verify via bot first, or pass channel: python scripts/post_manual.py @mychannel"
+                )
+            chat_id = next(iter(verified))
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
 
