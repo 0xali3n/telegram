@@ -1,107 +1,89 @@
-# Hostinger VPS deploy (Ind Protection bot)
+# Hostinger VPS — Python API only
 
-Use a **VPS** (root), not shared hosting.
+No Docker. No Next.js on the VPS.  
+Admin UI goes to **Vercel** (GitHub). This server only runs FastAPI + bot.
 
 ## What you need
 
-- Hostinger VPS (Ubuntu 22.04/24.04)
-- Domain pointed to the VPS IP (A record)
-- Repo on the server + `.env` secrets
+- Hostinger VPS (Ubuntu 22.04/24.04, root)
+- Domain A record for API (e.g. `api.yourdomain.com` → VPS IP)
+- Repo + `.env` secrets on the server
 
-## 1. Server packages
+## 1. Packages
 
 ```bash
 sudo apt update
 sudo apt install -y python3 python3-venv python3-pip nginx certbot python3-certbot-nginx git
 ```
 
-## 2. App install
+## 2. App
 
 ```bash
 sudo mkdir -p /opt/ind-protection
 sudo chown $USER:$USER /opt/ind-protection
 cd /opt/ind-protection
 git clone YOUR_REPO_URL .
-# or upload/scp the project
+# or scp/rsync the project (you can omit uploading admin/ if you want)
 
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env
-nano .env   # fill real secrets
+nano .env
 ```
 
-`.env` on VPS must include at least:
+Required `.env`:
 
 ```
 TELEGRAM_BOT_TOKEN=...
 SUPABASE_URL=...
 SUPABASE_SECRET_KEY=...
-ADMIN_API_TOKEN=...   # long random
+ADMIN_API_TOKEN=...
 TELEGRAM_MODE=polling
-# After SSL + domain:
+# After SSL:
 # TELEGRAM_MODE=webhook
 # WEBHOOK_URL=https://api.yourdomain.com/telegram/webhook
-# WEBHOOK_SECRET=long-random-string
+# WEBHOOK_SECRET=long-random
 ```
 
-## 3. systemd (keeps bot alive after reboot)
+## 3. systemd (always-on)
 
 ```bash
 sudo cp deploy/ind-protection.service /etc/systemd/system/
+# If app user is not www-data, edit User=/Group= in the unit first
 sudo systemctl daemon-reload
 sudo systemctl enable --now ind-protection
 sudo systemctl status ind-protection
 curl http://127.0.0.1:8000/health
 ```
 
-Logs:
+Logs: `journalctl -u ind-protection -f`
 
-```bash
-journalctl -u ind-protection -f
-```
-
-## 4. Nginx + domain + SSL
-
-1. DNS: `api.yourdomain.com` → VPS IP  
-2. Copy nginx site:
+## 4. Nginx + SSL (API domain only)
 
 ```bash
 sudo cp deploy/nginx.conf.example /etc/nginx/sites-available/ind-protection
-sudo nano /etc/nginx/sites-available/ind-protection   # set your domain
+sudo nano /etc/nginx/sites-available/ind-protection   # set api.yourdomain.com
 sudo ln -sf /etc/nginx/sites-available/ind-protection /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d api.yourdomain.com
 ```
 
-## 5. Switch to Telegram webhook (after HTTPS works)
+Then set webhook env vars and `sudo systemctl restart ind-protection`.
 
-In `.env`:
+## 5. Point Vercel admin at this API
+
+In Vercel project env:
 
 ```
-TELEGRAM_MODE=webhook
-WEBHOOK_URL=https://api.yourdomain.com/telegram/webhook
-WEBHOOK_SECRET=pick-a-long-random-secret
+API_BASE_URL=https://api.yourdomain.com
 ```
 
-```bash
-sudo systemctl restart ind-protection
-curl https://api.yourdomain.com/health
-# Optional: confirm webhook with Bot API getWebhookInfo
-```
-
-## 6. Later: Next.js admin on same VPS
-
-- Run Next on `127.0.0.1:3000`
-- Nginx: `/` → Next, `/api/` or `api.` subdomain → FastAPI
-- Next calls FastAPI with admin token — **never** Supabase secret in the browser
+Sign-in still uses `ADMIN_API_TOKEN` (pasted in login UI → httpOnly cookie). That token never needs to be in Vercel env.
 
 ## Checklist
 
-- [ ] VPS created, SSH works
-- [ ] App in `/opt/ind-protection`, `.env` filled
+- [ ] VPS SSH works
 - [ ] `systemctl status ind-protection` active
-- [ ] Domain A record → VPS
-- [ ] Certbot HTTPS OK
-- [ ] `/health` public HTTPS OK
+- [ ] `https://api.yourdomain.com/health` OK
 - [ ] Bot replies in Telegram
-- [ ] (Optional) `TELEGRAM_MODE=webhook`
+- [ ] Vercel admin loads and can list users

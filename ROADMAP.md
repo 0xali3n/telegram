@@ -3,25 +3,19 @@
 ## Done
 - ✅ FastAPI bot API + live `/live` viewer
 - ✅ Channel draft → tagline → delete original
-- ✅ Multi-tenant onboarding (plans → pay stub → add bot → auto-verify)
-- ✅ Unpaid channel gate (bot leaves)
+- ✅ Multi-tenant onboarding + access gate
 - ✅ Single Supabase `users` table
-- ✅ Fast UX (few taps, `/menu`, auto-connect)
-- ✅ Webhook-ready code (`TELEGRAM_MODE=webhook`)
-- ✅ Hostinger deploy files (`deploy/`)
+- ✅ Webhook-ready Python API
 - ✅ Next.js admin (`admin/`) → FastAPI only
+- ✅ Split hosting: Vercel (admin) + Hostinger VPS (Python only)
+- ✅ Removed Docker extras
 
-## Now (you + VPS)
-1. ▶ **Hostinger VPS** — follow `deploy/HOSTINGER.md`
-2. Domain + SSL → public `/health` + admin site
-3. Flip `TELEGRAM_MODE=webhook` + `WEBHOOK_URL`
+## Now
+1. ▶ Hostinger VPS — `deploy/HOSTINGER.md` (Python only)
+2. ▶ Vercel — `deploy/VERCEL.md` (admin)
+3. Domain + SSL on API → `TELEGRAM_MODE=webhook`
 
 ## Next product
-4. Razorpay / UPI (replace “I've paid” stub)
-5. Per-channel custom tagline on `users`
-6. Optional AI rewrite endpoint on FastAPI
-
-## Do not do
-- Rewrite bot in Node
-- Move DB off Supabase onto VPS
-- Run production from Cursor laptop terminal
+4. Razorpay / UPI
+5. Per-channel custom tagline
+6. Optional AI rewrite on FastAPI

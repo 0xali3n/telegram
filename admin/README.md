@@ -2,29 +2,30 @@
 
 Operator console. Talks only to FastAPI — **never** to Supabase with a secret key.
 
-## Run locally
-
-1. Bot API must be up: `cd .. && ./start.sh`
-2. Copy env: `cp .env.example .env.local` (already points at `http://127.0.0.1:8000`)
-3. Start admin:
+## Local
 
 ```bash
+# terminal 1 — Python API
+cd .. && ./start.sh
+
+# terminal 2 — admin
+cp .env.example .env.local
 npm install
 npm run dev
 ```
 
-Open http://127.0.0.1:3000  
-Sign in with `ADMIN_API_TOKEN` from the bot `.env`.
+Open http://127.0.0.1:3000 — sign in with `ADMIN_API_TOKEN` from the bot `.env`.
+
+## Production (recommended)
+
+Host this app on **Vercel via GitHub** — see `../deploy/VERCEL.md`.  
+Python API stays on Hostinger VPS — see `../deploy/HOSTINGER.md`.
+
+Vercel env: `API_BASE_URL=https://api.yourdomain.com`
 
 ## Pages
 
 - `/login` — httpOnly cookie auth
 - `/dashboard` — runtime + counts
-- `/users` — customers from `GET /admin/users`
-- `/channels` — revoke via `DELETE /admin/channels/{chat_id}`
-
-## Security
-
-- Browser → Next BFF → FastAPI (`X-Admin-Token`) → Supabase  
-- Token stored in httpOnly cookie `ip_admin_token`  
-- Do not add `NEXT_PUBLIC_ADMIN_API_TOKEN` or Supabase secret keys here
+- `/users` — customers
+- `/channels` — revoke

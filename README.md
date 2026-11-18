@@ -8,10 +8,10 @@ Sports / news / analysis only. No betting funnels.
 
 ## Stack (final)
 
-- **Python FastAPI** — bot + API + admin backend  
+- **Python FastAPI** — bot + API (Hostinger VPS only — no Docker)  
 - **Supabase** — one `users` table  
-- **Hostinger VPS** — 24/7 host (not your laptop)  
-- **Next.js later** — admin UI only (calls FastAPI; no secret keys in browser)
+- **Next.js admin** — Vercel + GitHub (`admin/`)  
+- Secrets stay on the VPS / login cookie — never in the browser
 
 ## Local run
 
@@ -60,9 +60,11 @@ Header: `X-Admin-Token: <ADMIN_API_TOKEN>`
 | `TELEGRAM_MODE=polling` | Default local + VPS before domain |
 | `TELEGRAM_MODE=webhook` | After HTTPS domain on Hostinger |
 
-## Production (Hostinger)
+## Production
 
-See **deploy/HOSTINGER.md** — systemd + nginx + certbot + optional webhook.
+- API: **deploy/HOSTINGER.md** (systemd + nginx + certbot, Python only)  
+- Admin: **deploy/VERCEL.md** (GitHub → Vercel)  
+- Architecture: **ARCHITECTURE.md**
 
 ## Security
 

@@ -5,79 +5,61 @@ Sports / news channel SaaS. No betting funnels. No more “temporary then rewrit
 ## End product
 
 1. Telegram bot: plan → pay → connect channel → auto-format posts (tagline + delete draft)
-2. Always-on API on a VPS (not a laptop terminal)
+2. Always-on Python API on a VPS (not a laptop terminal)
 3. One cloud DB (Supabase) for all customers
-4. Next.js admin / site later (UI only)
+4. Next.js admin on **Vercel** (UI only)
 5. Razorpay + optional AI rewrite later (via API, not browser)
 
 ## Locked stack
 
 | Layer | Choice | Notes |
 | --- | --- | --- |
-| Bot + API | **Python FastAPI** | Keep. Do not rewrite to Node. |
-| Database | **Supabase Postgres — single `users` table** | Final. No SQLite. No extra tables unless product truly needs them. |
-| Host | **Hostinger VPS** (root) | Always-on. Not shared PHP hosting. |
-| Domain / SSL | Your domain + Let’s Encrypt / Hostinger SSL | Needed for Telegram webhook. |
-| Admin UI (later) | **Next.js** | Calls FastAPI only. Never holds secret keys. |
-| Payments (later) | Razorpay | Writes into same `users` row. |
-| AI (later) | OpenAI/etc via FastAPI | Keys stay on server. |
-| Telegram mode | Long-poll now → **webhook after domain** | Same Python app; env switch. |
+| Bot + API | **Python FastAPI** | Hostinger VPS only. No Docker required. |
+| Database | **Supabase Postgres — single `users` table** | Final. |
+| Admin UI | **Next.js on Vercel** (GitHub deploy) | Calls FastAPI only. Never holds secret keys. |
+| Domain / SSL (API) | `api.yourdomain.com` → VPS | Needed for Telegram webhook. |
+| Payments (later) | Razorpay | Via FastAPI → same `users` row. |
+| AI (later) | Via FastAPI | Keys on VPS `.env` only. |
+| Telegram mode | polling → webhook after API domain | Same Python app. |
 
 ## What runs where
 
 ```
-Internet / Telegram / Admin browser
-              │
-              ▼
-     yourdomain.com  (Nginx + HTTPS on Hostinger VPS)
-              │
-     ┌────────┴────────┐
-     ▼                 ▼
-  Next.js           FastAPI (Python)
-  (admin UI)        bot · webhook/poll · /admin · AI proxy
-                       │
-                       ▼
-                  Supabase cloud
-                  (public.users)
+Admin browser                Telegram
+     │                           │
+     ▼                           ▼
+ Vercel (Next.js admin)     api.yourdomain.com
+     │                      (Nginx + FastAPI on Hostinger VPS)
+     │                           │
+     └──────────► FastAPI ◄──────┘
+                     │
+                     ▼
+                Supabase cloud
 ```
 
-**On Hostinger VPS:** FastAPI, Next.js (later), Nginx, SSL, systemd/Docker.  
-**Not on VPS:** Supabase DB (stays Supabase), Telegram, AI providers.
+**Hostinger VPS:** Python FastAPI + systemd + Nginx/SSL only.  
+**Vercel:** Next.js admin.  
+**Not on VPS:** Next.js, Docker, Supabase DB.
 
 ## Security rules (do not break)
 
-- `TELEGRAM_BOT_TOKEN`, `SUPABASE_SECRET_KEY`, `ADMIN_API_TOKEN`, AI keys → **server `.env` only**
+- `TELEGRAM_BOT_TOKEN`, `SUPABASE_SECRET_KEY`, `ADMIN_API_TOKEN`, AI keys → **VPS `.env` only**
+- On Vercel set only `API_BASE_URL=https://api.yourdomain.com` (server-side)
 - Next.js browser must **never** use the Supabase secret key
-- Admin UI → `Authorization` / `X-Admin-Token` → FastAPI → Supabase
-- Prefer webhook `secret_token` header when webhook is enabled
+- Admin UI → httpOnly cookie → Next BFF → FastAPI `X-Admin-Token` → Supabase
 
-## Single table: `public.users`
+## Build order
 
-One row = one customer: identity, plan, payment, primary channel + `channels` JSONB for multi-channel plans.
-
-Schema: `supabase/schema.sql`  
-Migrate old 4-table layout: `supabase/migrate_to_one_table.sql`
-
-## Modes
-
-| Env | Behavior |
-| --- | --- |
-| `TELEGRAM_MODE=polling` (default) | `getUpdates` long-poll. Good for local + VPS before domain. |
-| `TELEGRAM_MODE=webhook` | Telegram POSTs to `https://domain/telegram/webhook`. Needs HTTPS domain. |
-
-## Build order (only this)
-
-1. ✅ Bot + Supabase + access gate + UX (done locally)
-2. ✅ Next.js admin → FastAPI (`admin/` app)
-3. ▶ Deploy FastAPI + admin to Hostinger VPS (24/7)
-4. Point domain + SSL
-5. Flip `TELEGRAM_MODE=webhook`
-6. Razorpay
-7. Optional AI rewrite endpoint
+1. ✅ Bot + Supabase + UX
+2. ✅ Next.js admin (`admin/`)
+3. ▶ Hostinger VPS = Python API only (`deploy/HOSTINGER.md`)
+4. ▶ Vercel = admin (GitHub)
+5. Domain + SSL on API → webhook
+6. Razorpay / AI later
 
 ## Explicit non-goals
 
-- Do not rewrite bot in Node “for the website”
-- Do not move DB off Supabase onto the VPS
-- Do not put secret keys in `NEXT_PUBLIC_*`
-- Do not use Cursor/laptop as production host
+- Do not rewrite bot in Node
+- Do not require Docker
+- Do not host Next.js on the VPS unless you later choose to
+- Do not put secrets in `NEXT_PUBLIC_*`
