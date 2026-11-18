@@ -152,6 +152,21 @@ async function present(
     photo?: string | Buffer;
   } = {}
 ) {
+  // Prefer in-place edit for text UI — 1 Telegram call, no delete race (feels instant)
+  if (!opts.asPhoto && opts.replaceMessageId) {
+    try {
+      const edited = await tg.editMessageText(token, chatId, opts.replaceMessageId, text, {
+        reply_markup: replyMarkup,
+        parse_mode: "HTML",
+      });
+      // Keep only this message in the UI stack
+      uiMsgs.set(chatId, [opts.replaceMessageId]);
+      return edited || { message_id: opts.replaceMessageId };
+    } catch {
+      // Fall through to send+cleanup if edit fails (e.g. message was a photo)
+    }
+  }
+
   const oldIds = takeUiIds(chatId, opts.replaceMessageId ?? null);
 
   let msg: any;
@@ -483,15 +498,18 @@ export async function handlePrivateMessage(
   const telegramId = Number(user.id);
   const text = String(message.text || "").trim();
   const userMsgId = message.message_id ? Number(message.message_id) : null;
-  await db.upsertUser(telegramId, user.username, user.first_name);
-  const row = await db.getUser(telegramId);
+  // Upsert in parallel with reading user — cuts one serial Supabase hop
+  const [, row] = await Promise.all([
+    db.upsertUser(telegramId, user.username, user.first_name),
+    db.getUser(telegramId),
+  ]);
 
   const command = text.startsWith("/")
     ? text.split(/\s+/, 1)[0].toLowerCase().split("@", 1)[0]
     : "";
 
   if (command === "/cancel") {
-    await db.setFlow(telegramId, "idle");
+    void db.setFlow(telegramId, "idle").catch(() => undefined);
     await showHome(token, telegramId);
     return;
   }
@@ -564,30 +582,35 @@ export async function handleCallback(
   const telegramId = Number(user.id);
   const msgId = callback.message?.message_id ? Number(callback.message.message_id) : null;
 
-  await db.upsertUser(telegramId, user.username, user.first_name);
+  // Answer immediately so the spinner stops — never wait on Supabase first
+  const ack = (text?: string, alert = false) =>
+    tg.answerCallbackQuery(token, callbackId, text, alert).catch(() => undefined);
+
+  // Touch user in background (don't block UI)
+  void db.upsertUser(telegramId, user.username, user.first_name).catch(() => undefined);
 
   if (data === "flow:home" || data === "menu:home") {
-    await tg.answerCallbackQuery(token, callbackId);
+    await ack();
     await showHome(token, telegramId, msgId);
     return;
   }
   if (data === "flow:plans" || data === "menu:plans" || data === "flow:get") {
-    await tg.answerCallbackQuery(token, callbackId);
+    await ack();
     await showPlans(token, telegramId, msgId);
     return;
   }
   if (data === "flow:profile" || data === "menu:profile") {
-    await tg.answerCallbackQuery(token, callbackId);
+    await ack();
     await showProfile(token, telegramId, msgId);
     return;
   }
   if (data === "flow:pay") {
-    await tg.answerCallbackQuery(token, callbackId);
+    await ack();
     await showPayment(token, telegramId, msgId);
     return;
   }
   if (data === "flow:connect" || data === "menu:connect") {
-    await tg.answerCallbackQuery(token, callbackId);
+    await ack();
     await showConnect(token, telegramId, botUsername, msgId);
     return;
   }
@@ -596,30 +619,34 @@ export async function handleCallback(
     const planCode = data.split(":", 2)[1];
     const plan = db.PLANS[planCode];
     if (!plan) {
-      await tg.answerCallbackQuery(token, callbackId, "Unknown plan", true);
+      await ack("Unknown plan", true);
       await showPlans(token, telegramId, msgId);
       return;
     }
-    await tg.answerCallbackQuery(token, callbackId, plan.name);
-    await db.setFlow(telegramId, "await_channel", planCode);
-    await present(
-      token,
-      telegramId,
-      `✨ <b>${plan.name}</b>\n${plan.price_label}\n\nSend your channel link now:\n<code>@mychannel</code>\nor t.me/yourchannel`,
-      channelPromptKb(),
-      { replaceMessageId: msgId }
-    );
+    await ack(plan.name);
+    // Edit UI + write flow in parallel (user must exist for setFlow)
+    await Promise.all([
+      present(
+        token,
+        telegramId,
+        `✨ <b>${plan.name}</b>\n${plan.price_label}\n\nSend your channel link now:\n<code>@mychannel</code>\nor t.me/yourchannel`,
+        channelPromptKb(),
+        { replaceMessageId: msgId }
+      ),
+      db
+        .upsertUser(telegramId, user.username, user.first_name)
+        .then(() => db.setFlow(telegramId, "await_channel", planCode)),
+    ]);
     return;
   }
 
   if (data === "paid:submit" || data === "paid:confirm") {
+    await ack("Sent to our team");
     const userRow = await db.markPaymentSubmitted(telegramId);
     if (!userRow) {
-      await tg.answerCallbackQuery(token, callbackId, "Pick a plan first", true);
       await showPlans(token, telegramId, msgId);
       return;
     }
-    await tg.answerCallbackQuery(token, callbackId, "Sent to our team");
     const plan = db.PLANS[userRow.selected_plan || ""];
     await present(
       token,
@@ -632,13 +659,13 @@ export async function handleCallback(
   }
 
   if (data === "verify:channel") {
-    await tg.answerCallbackQuery(token, callbackId, "Checking…");
+    await ack("Checking…");
     deleteUiSoon(token, telegramId, takeUiIds(telegramId, msgId));
     await verifyLatestChannel(token, telegramId, botUsername);
     return;
   }
 
-  await tg.answerCallbackQuery(token, callbackId);
+  await ack();
 }
 
 export async function handleMyChatMember(

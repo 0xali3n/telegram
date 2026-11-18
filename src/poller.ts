@@ -43,27 +43,40 @@ function buildEchoText(item: any) {
   return ((item.text || "").trim() + echoSuffix()).trim();
 }
 
+let verifiedCache: { at: number; ids: Set<number> } | null = null;
+const VERIFIED_TTL_MS = 10_000;
+
+async function verifiedChannelIds(): Promise<Set<number>> {
+  if (verifiedCache && Date.now() - verifiedCache.at < VERIFIED_TTL_MS) {
+    return verifiedCache.ids;
+  }
+  const ids = await db.listVerifiedChannelIds();
+  verifiedCache = { at: Date.now(), ids };
+  pollStatus.verified_channels = ids.size;
+  return ids;
+}
+
 export async function handleUpdate(token: string, update: any) {
   pollStatus.updates_seen = Number(pollStatus.updates_seen || 0) + 1;
   pollStatus.echo_enabled = echoEnabled();
-  const verifiedIds = await db.listVerifiedChannelIds();
-  pollStatus.verified_channels = verifiedIds.size;
   const id = getBotId()!;
   const username = getBotUsername();
+
+  // Fast paths first — never block button clicks on Supabase channel scans
+  if (update.callback_query) {
+    await botFlow.handleCallback(token, update.callback_query, username);
+    return;
+  }
 
   if (update.my_chat_member) {
     const result = await botFlow.handleMyChatMember(token, update, id);
     if (result?.action === "allowed") {
       pollStatus.allowed_joins = Number(pollStatus.allowed_joins || 0) + 1;
+      verifiedCache = null; // membership may have changed
     } else if (result?.action === "left_unauthorized") {
       pollStatus.left_unauthorized = Number(pollStatus.left_unauthorized || 0) + 1;
       if (result.leave_error) pollStatus.last_error = `leave failed: ${result.leave_error}`;
     }
-    return;
-  }
-
-  if (update.callback_query) {
-    await botFlow.handleCallback(token, update.callback_query, username);
     return;
   }
 
@@ -84,6 +97,8 @@ export async function handleUpdate(token: string, update: any) {
   const saved = store.addIncoming(item);
   hub.publish(saved);
 
+  // Only channel posts need the verified-id list (echo)
+  const verifiedIds = await verifiedChannelIds();
   if (shouldEcho(item, id, verifiedIds)) {
     const out = buildEchoText(item);
     await tg.sendMessage(token, item.chat_id, out);
