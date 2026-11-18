@@ -1,6 +1,7 @@
 import * as db from "./db.js";
 import { getPaymentQr, rememberQrFileId } from "./paymentQr.js";
 import { getBotId, getBotUsername } from "./runtime.js";
+import * as session from "./session.js";
 import * as tg from "./tg.js";
 
 type JsonObject = Record<string, any>;
@@ -189,17 +190,9 @@ async function present(
 }
 
 async function state(telegramId: number) {
-  const bundle = await db.getUserBundle(telegramId);
-  return {
-    sub: bundle.sub,
-    channels: bundle.channels,
-    verified: bundle.verified.filter((c) => !c.paused && c.status === "verified"),
-    paused: bundle.channels.filter((c) => c.paused || c.status === "paused"),
-    pending: bundle.pending,
-    flow: bundle.flow,
-    selectedPlan: bundle.selectedPlan,
-    user: bundle.user || {},
-  };
+  // Warm RAM once; after that home/status/clicks never wait on Supabase
+  await session.ensure(telegramId);
+  return session.getBundle(telegramId);
 }
 
 function introText(current: Awaited<ReturnType<typeof state>>): { text: string; markup: ReplyMarkup } {
@@ -295,7 +288,8 @@ async function showProfile(
   telegramId: number,
   replaceMessageId?: number | null
 ): Promise<void> {
-  await present(token, telegramId, await db.profileSummary(telegramId), homeLiveKb(), {
+  await session.ensure(telegramId);
+  await present(token, telegramId, session.profileSummary(telegramId), homeLiveKb(), {
     replaceMessageId,
   });
 }
@@ -386,7 +380,8 @@ async function verifyLatestChannel(
     preferTitle?: string | null;
   } = {}
 ): Promise<boolean> {
-  const channels = await db.listChannels(telegramId);
+  await session.ensure(telegramId);
+  const channels = session.getBundle(telegramId).channels;
   let target =
     channels.find((channel) => channel.status === "pending") ||
     channels.find((channel) => channel.status !== "verified" && channel.status !== "paused") ||
@@ -457,10 +452,9 @@ async function verifyLatestChannel(
   }
 
   if (!channels.some((channel) => String(channel.username || "").toLowerCase() === username)) {
-    await db.addChannel(telegramId, username);
+    await session.addChannel(telegramId, username);
   }
-  await db.markChannelVerified(telegramId, username, Number(chatId), title);
-  await db.setFlow(telegramId, "idle");
+  await session.markChannelVerified(telegramId, username, Number(chatId), title);
   await present(
     token,
     telegramId,
@@ -476,6 +470,7 @@ export async function notifyPaymentApproved(
   telegramId: number,
   botUsername: string
 ): Promise<void> {
+  await session.refresh(telegramId);
   const current = await state(telegramId);
   const plan = db.PLANS[current.selectedPlan || ""];
   await present(
@@ -498,18 +493,18 @@ export async function handlePrivateMessage(
   const telegramId = Number(user.id);
   const text = String(message.text || "").trim();
   const userMsgId = message.message_id ? Number(message.message_id) : null;
-  // Upsert in parallel with reading user — cuts one serial Supabase hop
-  const [, row] = await Promise.all([
-    db.upsertUser(telegramId, user.username, user.first_name),
-    db.getUser(telegramId),
-  ]);
+  // First message: one Supabase load. Later messages: RAM only.
+  const row = await session.ensure(telegramId, {
+    username: user.username,
+    firstName: user.first_name,
+  });
 
   const command = text.startsWith("/")
     ? text.split(/\s+/, 1)[0].toLowerCase().split("@", 1)[0]
     : "";
 
   if (command === "/cancel") {
-    void db.setFlow(telegramId, "idle").catch(() => undefined);
+    session.setFlow(telegramId, "idle");
     await showHome(token, telegramId);
     return;
   }
@@ -539,7 +534,7 @@ export async function handlePrivateMessage(
       return;
     }
 
-    const channels = await db.listChannels(telegramId);
+    const channels = session.getBundle(telegramId).channels;
     const used = channels.filter((c) => c.status === "verified" || c.status === "pending").length;
     if (used >= plan.max_channels && !channels.some((c) => c.username === username)) {
       await present(
@@ -551,9 +546,9 @@ export async function handlePrivateMessage(
       return;
     }
 
-    await db.addChannel(telegramId, username);
-    await db.createSubscription(telegramId, planCode);
-    await db.setFlow(telegramId, "await_payment");
+    await session.addChannel(telegramId, username);
+    session.createSubscription(telegramId, planCode);
+    session.setFlow(telegramId, "await_payment");
 
     // Remove customer's channel message too when possible
     if (userMsgId) {
@@ -586,31 +581,39 @@ export async function handleCallback(
   const ack = (text?: string, alert = false) =>
     tg.answerCallbackQuery(token, callbackId, text, alert).catch(() => undefined);
 
-  // Touch user in background (don't block UI)
-  void db.upsertUser(telegramId, user.username, user.first_name).catch(() => undefined);
+  // Warm session if needed (free when already in RAM); profile touch is write-behind
+  const warm = session.ensure(telegramId, {
+    username: user.username,
+    firstName: user.first_name,
+  });
 
   if (data === "flow:home" || data === "menu:home") {
     await ack();
+    await warm;
     await showHome(token, telegramId, msgId);
     return;
   }
   if (data === "flow:plans" || data === "menu:plans" || data === "flow:get") {
     await ack();
+    // Plans screen is static — no need to wait on session
     await showPlans(token, telegramId, msgId);
     return;
   }
   if (data === "flow:profile" || data === "menu:profile") {
     await ack();
+    await warm;
     await showProfile(token, telegramId, msgId);
     return;
   }
   if (data === "flow:pay") {
     await ack();
+    await warm;
     await showPayment(token, telegramId, msgId);
     return;
   }
   if (data === "flow:connect" || data === "menu:connect") {
     await ack();
+    await warm;
     await showConnect(token, telegramId, botUsername, msgId);
     return;
   }
@@ -624,25 +627,22 @@ export async function handleCallback(
       return;
     }
     await ack(plan.name);
-    // Edit UI + write flow in parallel (user must exist for setFlow)
-    await Promise.all([
-      present(
-        token,
-        telegramId,
-        `✨ <b>${plan.name}</b>\n${plan.price_label}\n\nSend your channel link now:\n<code>@mychannel</code>\nor t.me/yourchannel`,
-        channelPromptKb(),
-        { replaceMessageId: msgId }
-      ),
-      db
-        .upsertUser(telegramId, user.username, user.first_name)
-        .then(() => db.setFlow(telegramId, "await_channel", planCode)),
-    ]);
+    await warm;
+    session.setFlow(telegramId, "await_channel", planCode);
+    await present(
+      token,
+      telegramId,
+      `✨ <b>${plan.name}</b>\n${plan.price_label}\n\nSend your channel link now:\n<code>@mychannel</code>\nor t.me/yourchannel`,
+      channelPromptKb(),
+      { replaceMessageId: msgId }
+    );
     return;
   }
 
   if (data === "paid:submit" || data === "paid:confirm") {
     await ack("Sent to our team");
-    const userRow = await db.markPaymentSubmitted(telegramId);
+    await warm;
+    const userRow = await session.markPaymentSubmitted(telegramId);
     if (!userRow) {
       await showPlans(token, telegramId, msgId);
       return;

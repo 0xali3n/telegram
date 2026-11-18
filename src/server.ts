@@ -15,6 +15,7 @@ import {
   startTelegram,
   stopTelegram,
 } from "./poller.js";
+import * as session from "./session.js";
 import * as store from "./store.js";
 import * as tg from "./tg.js";
 
@@ -229,6 +230,7 @@ export function createApp() {
         return;
       }
       const sub = await db.markSubscriptionPaid(telegramId);
+      await session.refresh(telegramId);
       try {
         await botFlow.notifyPaymentApproved(botToken(), telegramId, getBotUsername());
       } catch (notifyErr: any) {
@@ -249,6 +251,7 @@ export function createApp() {
         res.status(404).json({ detail: "Channel not found" });
         return;
       }
+      if (updated.telegram_id) await session.refresh(Number(updated.telegram_id));
       pollStatus.verified_channels = (await db.listVerifiedChannelIds()).size;
       res.json({ ok: true, channel: updated, paused: true });
     } catch (err) {
@@ -264,6 +267,7 @@ export function createApp() {
         res.status(404).json({ detail: "Channel not found" });
         return;
       }
+      if (updated.telegram_id) await session.refresh(Number(updated.telegram_id));
       pollStatus.verified_channels = (await db.listVerifiedChannelIds()).size;
       res.json({ ok: true, channel: updated, paused: false });
     } catch (err) {
@@ -275,6 +279,7 @@ export function createApp() {
     try {
       const chatId = Number(req.params.chatId);
       const revoked = await db.revokeChannel(chatId);
+      if (revoked?.telegram_id) await session.refresh(Number(revoked.telegram_id));
       let left = false;
       let leave_error: string | null = null;
       try {
