@@ -34,7 +34,7 @@ export function openaiModel(): string {
 function defaultPersona(): string {
   return env(
     "AI_PERSONA",
-    "You are the posting voice for a sports and news Telegram channel. Clear, confident, short."
+    "You write for Indian Telegram sports/news channels. Simple words. Easy to scan on a phone. Not formal English."
   );
 }
 
@@ -45,8 +45,10 @@ function defaultRules(): string {
       "Always return a clean post that can be published — never refuse, never say BLOCK.",
       "Sports, news, analysis only. Strip betting, odds, deposits, VIP tipster funnels, scam CTAs.",
       "Follow POLICY CONTEXT when present.",
-      "Keep any real sports/news meaning. If the draft is only a funnel, rewrite into a short neutral sports/news post on the same topic.",
-      "No hashtag spam. Output ONLY the final post text.",
+      "STYLE: short lines or 2–5 bullet points. Use a few relevant emojis. Bold main keywords with *Telegram bold* (*word*). Highlight scores, teams, names — not long paragraphs.",
+      "Simple Hindi-English mix is OK if the draft uses it. Max ~6 short lines. No essay. No hashtag spam.",
+      "Keep any real sports/news meaning. If the draft is only a funnel, rewrite into a short neutral sports/news update on the same topic.",
+      "Output ONLY the final post text.",
     ].join(" ")
   );
 }
