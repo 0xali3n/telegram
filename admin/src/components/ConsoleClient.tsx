@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { ChannelRow, Overview, PendingPayment, UserRow } from "@/lib/types";
 import { StatusPill, planTone, channelTone } from "@/components/StatusPill";
@@ -34,17 +34,6 @@ export function ConsoleClient({
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const pay = overview.payment_settings;
-  const [address, setAddress] = useState(pay?.trc20_address || "");
-  const [network, setNetwork] = useState(pay?.network_label || "USDT · TRC20");
-  const [customQr, setCustomQr] = useState(pay?.qr_image_url || "");
-
-  useEffect(() => {
-    if (!pay) return;
-    setAddress(pay.trc20_address || "");
-    setNetwork(pay.network_label || "USDT · TRC20");
-    setCustomQr(pay.qr_image_url || "");
-  }, [pay?.trc20_address, pay?.network_label, pay?.qr_image_url, pay?.updated_at]);
 
   const payments = overview.pending_payments || [];
   const channels = overview.channels || [];
@@ -73,28 +62,6 @@ export function ConsoleClient({
     setBusy(null);
   }
 
-  async function saveWallet() {
-    setBusy("wallet");
-    setError(null);
-    try {
-      const res = await fetch("/api/payment-settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          trc20_address: address,
-          network_label: network,
-          qr_image_url: customQr.trim() || null,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || data.detail || "Save failed");
-      router.refresh();
-    } catch (e: any) {
-      setError(e?.message || "Could not save wallet");
-    }
-    setBusy(null);
-  }
-
   return (
     <div className="space-y-8">
       {error ? (
@@ -102,66 +69,6 @@ export function ConsoleClient({
           {error}
         </p>
       ) : null}
-
-      <section className="space-y-3">
-        <div>
-          <h2 className="font-display text-xl">Payment wallet</h2>
-          <p className="text-sm text-[var(--muted)]">
-            Stored in Supabase. QR auto-generates from the address (optional custom image URL).
-          </p>
-        </div>
-        <div className="grid gap-4 border border-[var(--line)] bg-[var(--bg-elevated)] p-4 lg:grid-cols-[1fr_180px]">
-          <div className="space-y-3">
-            <label className="block text-sm">
-              Network label
-              <input
-                value={network}
-                onChange={(e) => setNetwork(e.target.value)}
-                className="mt-1 w-full border border-[var(--line)] bg-white px-3 py-2 text-sm outline-none ring-[var(--accent)] focus:ring-2"
-              />
-            </label>
-            <label className="block text-sm">
-              USDT TRC20 address
-              <input
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                spellCheck={false}
-                className="mt-1 w-full border border-[var(--line)] bg-white px-3 py-2 font-mono text-sm outline-none ring-[var(--accent)] focus:ring-2"
-              />
-            </label>
-            <label className="block text-sm">
-              Custom QR image URL <span className="text-[var(--muted)]">(optional)</span>
-              <input
-                value={customQr}
-                onChange={(e) => setCustomQr(e.target.value)}
-                placeholder="Leave empty to auto-generate"
-                className="mt-1 w-full border border-[var(--line)] bg-white px-3 py-2 text-sm outline-none ring-[var(--accent)] focus:ring-2"
-              />
-            </label>
-            <button
-              type="button"
-              disabled={busy === "wallet" || address.trim().length < 20}
-              onClick={saveWallet}
-              className="bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-            >
-              {busy === "wallet" ? "Saving…" : "Save wallet"}
-            </button>
-          </div>
-          <div className="flex flex-col items-center justify-center gap-2 border border-[var(--line)] bg-white p-3">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={
-                customQr.trim() ||
-                pay?.qr_url ||
-                `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(address || "wallet")}`
-              }
-              alt="Payment QR preview"
-              className="h-36 w-36 object-contain"
-            />
-            <p className="text-center text-[10px] text-[var(--muted)]">Live preview</p>
-          </div>
-        </div>
-      </section>
 
       <section className="space-y-3">
         <div className="flex items-end justify-between gap-3">

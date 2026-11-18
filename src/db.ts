@@ -9,49 +9,46 @@ export type PaymentSettings = {
   id: number;
   network_label: string;
   trc20_address: string;
-  qr_image_url: string | null;
-  qr_url: string; // resolved: custom or auto-generated
+  /** Always derived from address — never stored. Same wallet → same QR URL. */
+  qr_url: string;
   updated_at?: string | null;
 };
 
 let paymentCache: { at: number; value: PaymentSettings } | null = null;
-const PAYMENT_CACHE_MS = 15_000;
+const PAYMENT_CACHE_MS = 30_000;
 
 function qrFromAddress(address: string) {
   return `https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=12&data=${encodeURIComponent(address)}`;
 }
 
-function withResolvedQr(row: {
+function toPaymentSettings(row: {
   id?: number;
   network_label?: string | null;
   trc20_address: string;
-  qr_image_url?: string | null;
   updated_at?: string | null;
 }): PaymentSettings {
   const address = String(row.trc20_address || "").trim();
-  const custom = row.qr_image_url ? String(row.qr_image_url).trim() : "";
   return {
     id: Number(row.id || 1),
     network_label: String(row.network_label || "USDT · TRC20").trim() || "USDT · TRC20",
     trc20_address: address,
-    qr_image_url: custom || null,
-    qr_url: custom || qrFromAddress(address),
+    qr_url: qrFromAddress(address),
     updated_at: row.updated_at || null,
   };
 }
 
 function envPaymentFallback(): PaymentSettings {
-  const address = envPaymentAddress();
-  const custom = env("PAYMENT_QR_URL") || null;
-  return withResolvedQr({
+  return toPaymentSettings({
     id: 1,
     network_label: envPaymentNetwork(),
-    trc20_address: address,
-    qr_image_url: custom,
+    trc20_address: envPaymentAddress(),
   });
 }
 
-/** Live wallet shown in bot. Prefers Supabase `payment_settings`; env is fallback. */
+/**
+ * Wallet from Supabase `payment_settings` (edit there only).
+ * QR is generated dynamically from the address — change wallet in SQL → new QR next payment.
+ */
 export async function getPaymentSettings(force = false): Promise<PaymentSettings> {
   if (!force && paymentCache && Date.now() - paymentCache.at < PAYMENT_CACHE_MS) {
     return paymentCache.value;
@@ -59,13 +56,13 @@ export async function getPaymentSettings(force = false): Promise<PaymentSettings
   try {
     const { data, error } = await getClient()
       .from("payment_settings")
-      .select("*")
+      .select("id,network_label,trc20_address,updated_at")
       .eq("id", 1)
       .limit(1)
       .maybeSingle();
     if (error) throw error;
     if (data?.trc20_address) {
-      const value = withResolvedQr(data);
+      const value = toPaymentSettings(data);
       paymentCache = { at: Date.now(), value };
       return value;
     }
@@ -73,40 +70,6 @@ export async function getPaymentSettings(force = false): Promise<PaymentSettings
     console.warn("payment_settings read failed — using env fallback", (err as any)?.message || err);
   }
   const value = envPaymentFallback();
-  paymentCache = { at: Date.now(), value };
-  return value;
-}
-
-export async function updatePaymentSettings(input: {
-  trc20_address: string;
-  network_label?: string;
-  qr_image_url?: string | null;
-}) {
-  const address = String(input.trc20_address || "").trim();
-  if (address.length < 20) throw Object.assign(new Error("TRC20 address too short"), { status: 400 });
-  const network = String(input.network_label || "USDT · TRC20").trim() || "USDT · TRC20";
-  const qr =
-    input.qr_image_url === undefined
-      ? undefined
-      : input.qr_image_url
-        ? String(input.qr_image_url).trim()
-        : null;
-
-  const payload: Record<string, unknown> = {
-    id: 1,
-    trc20_address: address,
-    network_label: network,
-    updated_at: nowIso(),
-  };
-  if (qr !== undefined) payload.qr_image_url = qr || null;
-
-  const { data, error } = await getClient()
-    .from("payment_settings")
-    .upsert(payload, { onConflict: "id" })
-    .select("*")
-    .limit(1);
-  if (error) throw error;
-  const value = withResolvedQr(data![0]);
   paymentCache = { at: Date.now(), value };
   return value;
 }

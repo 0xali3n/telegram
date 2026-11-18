@@ -1,24 +1,17 @@
 import * as db from "../src/db.js";
 
 async function main() {
-  const before = await db.getPaymentSettings(true);
-  console.log("current:", {
-    address: before.trc20_address,
-    network: before.network_label,
-    qr: before.qr_url.slice(0, 64) + "…",
+  const s = await db.getPaymentSettings(true);
+  console.log({
+    address: s.trc20_address,
+    network: s.network_label,
+    qr: s.qr_url.slice(0, 72) + "…",
   });
-  try {
-    const saved = await db.updatePaymentSettings({
-      trc20_address: before.trc20_address,
-      network_label: before.network_label,
-      qr_image_url: before.qr_image_url,
-    });
-    console.log("upsert_ok:", saved.trc20_address);
-  } catch (e: any) {
-    console.error("NEED_SQL: run supabase/payment_settings.sql in Supabase SQL Editor");
-    console.error(e?.message || e);
-    process.exit(1);
-  }
+  console.log("OK — change wallet only in Supabase table payment_settings");
 }
 
-main();
+main().catch((e) => {
+  console.error(e?.message || e);
+  console.error("Run supabase/payment_settings.sql in Supabase SQL Editor first.");
+  process.exit(1);
+});
