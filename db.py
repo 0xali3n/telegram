@@ -422,7 +422,7 @@ def get_operator_by_username(username: str) -> Optional[dict]:
     return res.data[0] if res.data else None
 
 
-def create_operator(username: str, password_hash: str) -> dict:
+def create_operator(username: str, password: str) -> dict:
     now = _utc_now_iso()
     res = (
         get_client()
@@ -430,7 +430,7 @@ def create_operator(username: str, password_hash: str) -> dict:
         .insert(
             {
                 "username": username.strip().lower(),
-                "password_hash": password_hash,
+                "password": password,
                 "created_at": now,
                 "updated_at": now,
             }

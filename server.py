@@ -62,8 +62,8 @@ def _require_admin(
 
 
 class OperatorLoginBody(BaseModel):
-    username: str = Field(..., min_length=3)
-    password: str = Field(..., min_length=8)
+    username: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
 
 _poll_task: asyncio.Task | None = None
 _bot_id: int | None = None

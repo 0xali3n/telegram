@@ -14,19 +14,13 @@ npm install
 npm run dev
 ```
 
-Open http://127.0.0.1:3000 — sign in with **username/password**.
+Open http://127.0.0.1:3000 — sign in with username/password.
 
-### One-time: create operator
-
-1. Run `supabase/operators.sql` in Supabase SQL Editor  
-2. Create login:
+One-time setup: run `supabase/operators.sql`, then:
 
 ```bash
-cd ..
-.venv/bin/python scripts/create_operator.py yourname
+cd .. && .venv/bin/python scripts/create_operator.py yourname
 ```
-
-Session cookie lasts **30 days**.
 
 ## Production (recommended)
 

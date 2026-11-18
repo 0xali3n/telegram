@@ -46,9 +46,8 @@ Admin browser                Telegram
 - `TELEGRAM_BOT_TOKEN`, `SUPABASE_SECRET_KEY`, `ADMIN_API_TOKEN`, AI keys → **VPS `.env` only**
 - On Vercel set only `API_BASE_URL=https://api.yourdomain.com` (server-side)
 - Next.js browser must **never** use the Supabase secret key
-- Admin operators live in Supabase `operators` (hashed passwords) — not in customer `users`
-- Admin UI → username/password → FastAPI session → httpOnly cookie (30 days) → BFF → Supabase
-- Never store plain-text passwords
+- Admin operators live in Supabase `operators` (separate from customer `users`)
+- Admin UI → username/password → FastAPI session cookie → BFF → Supabase
 
 ## Build order
 

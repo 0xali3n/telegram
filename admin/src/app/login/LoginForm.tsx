@@ -24,18 +24,14 @@ export function LoginForm() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(
-          typeof data.error === "string"
-            ? data.error
-            : "Invalid username or password"
-        );
+        setError("Invalid username or password");
         setLoading(false);
         return;
       }
       router.replace(next);
       router.refresh();
     } catch {
-      setError("Could not reach API — is FastAPI running?");
+      setError("Unable to sign in");
       setLoading(false);
     }
   }
@@ -65,7 +61,6 @@ export function LoginForm() {
           onChange={(e) => setPassword(e.target.value)}
           className="mt-2 w-full border border-[var(--line)] bg-white px-3 py-2.5 text-sm outline-none ring-[var(--accent)] focus:ring-2"
           required
-          minLength={8}
         />
       </label>
       {error ? (
@@ -80,10 +75,6 @@ export function LoginForm() {
       >
         {loading ? "Signing in…" : "Sign in"}
       </button>
-      <p className="text-xs text-[var(--muted)]">
-        Session lasts 30 days (httpOnly cookie). Create an operator with{" "}
-        <code>scripts/create_operator.py</code>.
-      </p>
     </form>
   );
 }
