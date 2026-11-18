@@ -1,10 +1,9 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 
 export function LoginForm() {
-  const router = useRouter();
   const params = useSearchParams();
   const next = params.get("next") || "/dashboard";
   const [username, setUsername] = useState("");
@@ -22,14 +21,14 @@ export function LoginForm() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError("Invalid username or password");
         setLoading(false);
         return;
       }
-      router.replace(next);
-      router.refresh();
+      // Hard navigation — more reliable than client router when HMR is broken
+      window.location.assign(next.startsWith("/") ? next : "/dashboard");
     } catch {
       setError("Unable to sign in");
       setLoading(false);
@@ -45,6 +44,7 @@ export function LoginForm() {
         Username
         <input
           type="text"
+          name="username"
           autoComplete="username"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
@@ -56,6 +56,7 @@ export function LoginForm() {
         Password
         <input
           type="password"
+          name="password"
           autoComplete="current-password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
