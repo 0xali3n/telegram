@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""
+Small always-on API for posting + live incoming message viewer.
+
+Terminal 1:  ./start.sh
+Browser:     http://127.0.0.1:8000/live
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import json
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+import store
+import tg
+from hub import hub
+
+_poll_task: asyncio.Task | None = None
+_poll_status = {
+    "running": False,
+    "last_error": None,
+    "updates_seen": 0,
+    "echoed": 0,
+    "echo_enabled": True,
+}
+
+
+def _is_destination_chat(item: dict, dest_chat_id: str) -> bool:
+    """True if this update came from the channel we post into."""
+    dest = dest_chat_id.lstrip("@").lower()
+    username = (item.get("chat_username") or "").lower()
+    if username and username == dest:
+        return True
+    if str(item.get("chat_id")) == str(dest_chat_id):
+        return True
+    return False
+
+
+def _should_echo(item: dict, bot_id: int, dest_chat_id: str) -> bool:
+    """Only rewrite short posts that humans/admins put in the target channel."""
+    if not tg.echo_enabled():
+        return False
+    text = (item.get("text") or "").strip()
+    if not text:
+        return False
+    # Channel only — ignore DMs / groups
+    if item.get("chat_type") != "channel":
+        return False
+    if not _is_destination_chat(item, dest_chat_id):
+        return False
+    # Never re-echo our own rewritten posts (loop break)
+    if tg.echo_marker() in text:
+        return False
+    # Ignore posts from bots (including this bot)
+    if item.get("from_is_bot") or item.get("from_id") == bot_id:
+        return False
+    return True
+
+
+def _build_echo_text(item: dict) -> str:
+    """Keep the admin's text and append the configured tagline."""
+    original = (item.get("text") or "").strip()
+    return (original + tg.echo_suffix()).strip()
+
+
+async def _poll_loop() -> None:
+    """One Telegram long-poll loop covers ALL groups/channels for this bot."""
+    offset: int | None = None
+    _poll_status["running"] = True
+    _poll_status["last_error"] = None
+
+    try:
+        token, dest = tg.settings()
+        await asyncio.to_thread(tg.delete_webhook, token)
+        me = await asyncio.to_thread(tg.get_me, token)
+        bot_id = int(me["id"])
+    except Exception as exc:  # noqa: BLE001
+        _poll_status["last_error"] = str(exc)
+        _poll_status["running"] = False
+        return
+
+    while True:
+        try:
+            token, dest = tg.settings()
+            _poll_status["echo_enabled"] = tg.echo_enabled()
+            updates = await asyncio.to_thread(tg.get_updates, token, offset, 25)
+            for update in updates:
+                offset = int(update["update_id"]) + 1
+                _poll_status["updates_seen"] += 1
+                item = tg.normalize_update(update)
+                if not item or not (item.get("text") or "").strip():
+                    continue
+
+                saved = store.add_incoming(item)
+                hub.publish(saved)
+
+                if _should_echo(item, bot_id, dest):
+                    out = _build_echo_text(item)
+                    await asyncio.to_thread(tg.send_message, token, dest, out)
+                    _poll_status["echoed"] += 1
+
+            _poll_status["last_error"] = None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _poll_status["last_error"] = str(exc)
+            await asyncio.sleep(3)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global _poll_task
+    _poll_task = asyncio.create_task(_poll_loop())
+    yield
+    if _poll_task:
+        _poll_task.cancel()
+        try:
+            await _poll_task
+        except asyncio.CancelledError:
+            pass
+        _poll_task = None
+    _poll_status["running"] = False
+
+
+app = FastAPI(title="Telegram Channel Poster", version="0.3.0", lifespan=lifespan)
+
+
+class PostBody(BaseModel):
+    text: str = Field(..., min_length=1, description="Message to post to the channel")
+
+
+def _card_html(it: dict) -> str:
+    text = html.escape((it.get("text") or "").strip() or "(no text)")
+    title = html.escape(str(it.get("chat_title") or ""))
+    who = html.escape(str(it.get("from_name") or ""))
+    when = html.escape(str(it.get("received_at") or ""))
+    kind = html.escape(str(it.get("kind") or ""))
+    uid = html.escape(str(it.get("update_id") or ""))
+    return (
+        f'<article data-id="{uid}"><header><strong>{title}</strong> · {who} · '
+        f"<span>{kind}</span><br><small>{when}</small></header>"
+        f"<pre>{text}</pre></article>"
+    )
+
+
+@app.get("/")
+def root():
+    return {
+        "ok": True,
+        "service": "telegram-channel-poster",
+        "endpoints": {
+            "GET /live": "web page — updates only when a new message arrives",
+            "GET /live/stream": "SSE stream of new messages",
+            "GET /incoming": "JSON list of fetched messages",
+            "GET /health": "server alive?",
+            "GET /bot": "bot identity check",
+            "POST /post": "post JSON {text: ...} to channel",
+            "POST /post-draft": "post posts/draft.txt to channel",
+        },
+    }
+
+
+@app.get("/health")
+def health():
+    return {"ok": True, "poller": _poll_status}
+
+
+@app.get("/bot")
+def bot_info():
+    try:
+        token, chat_id = tg.settings()
+        me = tg.get_me(token)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return {
+        "ok": True,
+        "bot": {
+            "id": me.get("id"),
+            "username": me.get("username"),
+            "name": me.get("first_name"),
+        },
+        "channel": chat_id,
+        "poller": _poll_status,
+    }
+
+
+@app.get("/incoming")
+def incoming(limit: int = 50):
+    items = store.list_incoming(limit)
+    return {
+        "ok": True,
+        "poller": _poll_status,
+        "count": len(items),
+        "items": items,
+    }
+
+
+@app.delete("/incoming")
+def incoming_clear():
+    store.clear_incoming()
+    return {"ok": True, "cleared": True}
+
+
+@app.get("/live/stream")
+async def live_stream():
+    """Push an event only when a new Telegram message is saved (plus rare keepalives)."""
+    q = hub.subscribe()
+
+    async def event_gen():
+        try:
+            hello = {"type": "hello", "poller": _poll_status}
+            yield f"data: {json.dumps(hello)}\n\n"
+            while True:
+                try:
+                    item = await asyncio.wait_for(q.get(), timeout=25)
+                    payload = {"type": "message", "item": item, "poller": _poll_status}
+                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    # Keep connection alive; NOT a full page/data reload
+                    ping = {"type": "ping", "poller": _poll_status}
+                    yield f"data: {json.dumps(ping)}\n\n"
+        finally:
+            hub.unsubscribe(q)
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/live", response_class=HTMLResponse)
+def live():
+    items = store.list_incoming(40)
+    if items:
+        body = "\n".join(_card_html(it) for it in items)
+    else:
+        body = '<p id="empty" class="empty">No messages yet. Send something in your group/channel…</p>'
+
+    err = _poll_status.get("last_error")
+    err_html = (
+        f"<p id='err' class='err'>Poller error: {html.escape(str(err))}</p>"
+        if err
+        else "<p id='err' class='err' hidden></p>"
+    )
+    running = "yes" if _poll_status.get("running") else "no"
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Live Telegram fetch</title>
+  <style>
+    body {{ font-family: ui-sans-serif, system-ui, sans-serif; margin: 24px; background: #0f1419; color: #e7ecf3; }}
+    h1 {{ font-size: 1.25rem; margin: 0 0 8px; }}
+    .meta {{ color: #9aa4b2; margin-bottom: 16px; font-size: 0.9rem; }}
+    .err {{ color: #ff8e8e; }}
+    .empty {{ color: #9aa4b2; }}
+    .ok {{ color: #8dde9a; }}
+    article {{ background: #1a2332; border: 1px solid #2b384c; border-radius: 10px; padding: 12px 14px; margin: 10px 0; }}
+    article.new {{ border-color: #3d7ea6; }}
+    header {{ color: #9aa4b2; font-size: 0.85rem; margin-bottom: 8px; }}
+    pre {{ white-space: pre-wrap; word-break: break-word; margin: 0; font-family: inherit; }}
+    a {{ color: #7cb7ff; }}
+  </style>
+</head>
+<body>
+  <h1>Live fetch</h1>
+  <p class="meta">
+    Status: <strong id="status" class="ok">connecting…</strong> ·
+    poller: <strong id="poller">{running}</strong> ·
+    echo: <strong id="echo">{'on' if _poll_status.get('echo_enabled') else 'off'}</strong> ·
+    updates: <strong id="seen">{_poll_status.get("updates_seen", 0)}</strong> ·
+    echoed: <strong id="echoed">{_poll_status.get("echoed", 0)}</strong> ·
+    <a href="/incoming">JSON</a> ·
+    <a href="/docs">API docs</a>
+  </p>
+  {err_html}
+  <p class="meta">
+    Auto-echo: an <strong>admin posts in the channel</strong> → bot adds tagline → posts again in the
+    <strong>same channel</strong>. Bot’s own tagged posts are ignored (no loop). DMs/groups ignored.
+  </p>
+  <div id="feed">{body}</div>
+  <script>
+    function esc(s) {{
+      return String(s ?? '').replace(/[&<>"']/g, c => ({{
+        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+      }})[c]);
+    }}
+    function card(it) {{
+      const text = esc((it.text || '').trim() || '(no text)');
+      return `<article class="new" data-id="${{esc(it.update_id)}}">
+        <header><strong>${{esc(it.chat_title)}}</strong> · ${{esc(it.from_name)}} ·
+        <span>${{esc(it.kind)}}</span><br><small>${{esc(it.received_at)}}</small></header>
+        <pre>${{text}}</pre></article>`;
+    }}
+    function applyPoller(p) {{
+      if (!p) return;
+      document.getElementById('poller').textContent = p.running ? 'yes' : 'no';
+      document.getElementById('echo').textContent = p.echo_enabled ? 'on' : 'off';
+      document.getElementById('seen').textContent = p.updates_seen ?? 0;
+      document.getElementById('echoed').textContent = p.echoed ?? 0;
+      const err = document.getElementById('err');
+      if (p.last_error) {{
+        err.hidden = false;
+        err.textContent = 'Poller error: ' + p.last_error;
+      }} else {{
+        err.hidden = true;
+        err.textContent = '';
+      }}
+    }}
+    const feed = document.getElementById('feed');
+    const status = document.getElementById('status');
+    const es = new EventSource('/live/stream');
+    es.onopen = () => {{ status.textContent = 'live (push)'; status.className = 'ok'; }};
+    es.onerror = () => {{ status.textContent = 'reconnecting…'; status.className = 'err'; }};
+    es.onmessage = (ev) => {{
+      let data;
+      try {{ data = JSON.parse(ev.data); }} catch {{ return; }}
+      applyPoller(data.poller);
+      if (data.type !== 'message' || !data.item) return;
+      const empty = document.getElementById('empty');
+      if (empty) empty.remove();
+      const id = String(data.item.update_id ?? '');
+      if (id && feed.querySelector(`[data-id="${{CSS.escape(id)}}"]`)) return;
+      feed.insertAdjacentHTML('afterbegin', card(data.item));
+    }};
+  </script>
+</body>
+</html>"""
+
+
+@app.post("/post")
+def post_message(body: PostBody):
+    try:
+        token, chat_id = tg.settings()
+        msg = tg.send_message(token, chat_id, body.text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return {"ok": True, "channel": chat_id, "message_id": msg.get("message_id")}
+
+
+@app.post("/post-draft")
+def post_draft():
+    if not tg.DRAFT.exists():
+        raise HTTPException(status_code=404, detail=f"Missing {tg.DRAFT}")
+    text = tg.DRAFT.read_text(encoding="utf-8")
+    try:
+        token, chat_id = tg.settings()
+        msg = tg.send_message(token, chat_id, text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return {
+        "ok": True,
+        "channel": chat_id,
+        "message_id": msg.get("message_id"),
+        "source": "posts/draft.txt",
+    }
