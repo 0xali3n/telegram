@@ -1,3 +1,4 @@
+import { rewriteDraft, aiEnabled, openaiModel } from "./ai.js";
 import { botToken, echoEnabled, echoMarker, echoSuffix, env, telegramMode } from "./config.js";
 import * as botFlow from "./botFlow.js";
 import * as db from "./db.js";
@@ -38,8 +39,21 @@ function shouldEcho(item: any, id: number, verifiedIds: Set<number>) {
   return true;
 }
 
-function buildEchoText(item: any) {
-  return ((item.text || "").trim() + echoSuffix()).trim();
+async function buildEchoText(item: any) {
+  const raw = (item.text || "").trim();
+  let body = raw;
+  if (aiEnabled()) {
+    try {
+      body = await rewriteDraft(raw);
+      pollStatus.ai_rewrites = Number(pollStatus.ai_rewrites || 0) + 1;
+    } catch (err: any) {
+      // Fail open — still post original draft if AI is down
+      pollStatus.last_error = `ai rewrite: ${err?.message || err}`;
+      pollStatus.ai_errors = Number(pollStatus.ai_errors || 0) + 1;
+      body = raw;
+    }
+  }
+  return (body + echoSuffix()).trim();
 }
 
 let verifiedCache: { at: number; ids: Set<number> } | null = null;
@@ -133,7 +147,7 @@ export async function handleUpdate(token: string, update: any) {
   // Only channel posts need the verified-id list (echo)
   const verifiedIds = await verifiedChannelIds();
   if (shouldEcho(item, id, verifiedIds)) {
-    const out = buildEchoText(item);
+    const out = await buildEchoText(item);
     await tg.sendMessage(token, item.chat_id, out);
     try {
       await tg.deleteMessage(token, item.chat_id, Number(item.message_id));
@@ -151,6 +165,8 @@ async function bootBot() {
   const me = await tg.getMe(token);
   setBotIdentity(Number(me.id), me.username || "Ind_ProtectionBot", me.first_name || "Ind Protection");
   await botFlow.registerBotCommands(token);
+  pollStatus.ai_enabled = aiEnabled();
+  pollStatus.ai_model = aiEnabled() ? openaiModel() : null;
   // One boot sync only — then once per day via startSlowSyncLoop
   try {
     const n = await db.sweepExpiredPlans();

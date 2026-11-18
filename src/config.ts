@@ -48,6 +48,10 @@ export function echoMarker(): string {
   return env("ECHO_MARKER", "🛡 Ind Protection");
 }
 
+export function openaiApiKey(): string {
+  return env("OPENAI_API_KEY");
+}
+
 /** Env fallback only — live wallet lives in Supabase `payment_settings`. */
 export function paymentTrc20Address(): string {
   return env("PAYMENT_TRC20_ADDRESS", "TXYZindProtectDemoAddressReplaceMe0001");
