@@ -409,6 +409,37 @@ def revoke_channel(chat_id: Optional[int] = None, username: Optional[str] = None
     return revoked
 
 
+def get_operator_by_username(username: str) -> Optional[dict]:
+    username = username.strip().lower()
+    res = (
+        get_client()
+        .table("operators")
+        .select("*")
+        .eq("username", username)
+        .limit(1)
+        .execute()
+    )
+    return res.data[0] if res.data else None
+
+
+def create_operator(username: str, password_hash: str) -> dict:
+    now = _utc_now_iso()
+    res = (
+        get_client()
+        .table("operators")
+        .insert(
+            {
+                "username": username.strip().lower(),
+                "password_hash": password_hash,
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
+        .execute()
+    )
+    return res.data[0]
+
+
 def _pretty_when(value: Optional[str]) -> str:
     if not value:
         return "—"

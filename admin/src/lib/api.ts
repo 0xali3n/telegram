@@ -18,6 +18,7 @@ async function adminFetch(path: string, init: RequestInit = {}) {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
       "X-Admin-Token": token,
       ...(init.headers || {}),
     },
@@ -56,9 +57,12 @@ export async function revokeChannel(chatId: number) {
   return adminFetch(`/admin/channels/${chatId}`, { method: "DELETE" });
 }
 
-export async function verifyAdminToken(token: string): Promise<boolean> {
-  const res = await fetch(`${apiBaseUrl()}/admin/users`, {
-    headers: { "X-Admin-Token": token },
+export async function verifySession(token: string): Promise<boolean> {
+  const res = await fetch(`${apiBaseUrl()}/admin/auth/me`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "X-Admin-Token": token,
+    },
     cache: "no-store",
   });
   return res.ok;

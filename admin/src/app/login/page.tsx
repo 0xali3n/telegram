@@ -8,9 +8,8 @@ export default function LoginPage() {
         Ind Protection
       </p>
       <p className="mt-2 text-[var(--muted)]">
-        Operator sign-in. Paste the same <code className="text-[var(--ink)]">ADMIN_API_TOKEN</code>{" "}
-        from the FastAPI <code className="text-[var(--ink)]">.env</code>. Token stays in an
-        httpOnly cookie — never sent to Supabase from the browser.
+        Operator sign-in. Username and password are stored hashed in Supabase{" "}
+        <code className="text-[var(--ink)]">operators</code> — not in the customers table.
       </p>
       <Suspense fallback={<p className="mt-8 text-sm text-[var(--muted)]">Loading…</p>}>
         <LoginForm />

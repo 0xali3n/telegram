@@ -38,3 +38,13 @@ create table if not exists users (
 create index if not exists users_plan_status_idx on users(plan_status);
 create index if not exists users_channel_chat_id_idx on users(channel_chat_id);
 create index if not exists users_channel_username_idx on users(channel_username);
+
+-- Admin console logins (not Telegram customers)
+create table if not exists operators (
+  id bigserial primary key,
+  username text not null unique,
+  password_hash text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+

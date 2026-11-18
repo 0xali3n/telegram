@@ -7,7 +7,8 @@ export function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
   const next = params.get("next") || "/dashboard";
-  const [token, setToken] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -19,18 +20,22 @@ export function LoginForm() {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token }),
+        body: JSON.stringify({ username, password }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || "Login failed");
+        setError(
+          typeof data.error === "string"
+            ? data.error
+            : "Invalid username or password"
+        );
         setLoading(false);
         return;
       }
       router.replace(next);
       router.refresh();
     } catch {
-      setError("Could not reach admin API");
+      setError("Could not reach API — is FastAPI running?");
       setLoading(false);
     }
   }
@@ -41,15 +46,26 @@ export function LoginForm() {
       className="mt-8 space-y-4 border border-[var(--line)] bg-[var(--bg-elevated)] p-6"
     >
       <label className="block text-sm font-medium text-[var(--ink)]">
-        Admin API token
+        Username
+        <input
+          type="text"
+          autoComplete="username"
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+          className="mt-2 w-full border border-[var(--line)] bg-white px-3 py-2.5 text-sm outline-none ring-[var(--accent)] focus:ring-2"
+          required
+        />
+      </label>
+      <label className="block text-sm font-medium text-[var(--ink)]">
+        Password
         <input
           type="password"
           autoComplete="current-password"
-          value={token}
-          onChange={(e) => setToken(e.target.value)}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
           className="mt-2 w-full border border-[var(--line)] bg-white px-3 py-2.5 text-sm outline-none ring-[var(--accent)] focus:ring-2"
-          placeholder="ADMIN_API_TOKEN"
           required
+          minLength={8}
         />
       </label>
       {error ? (
@@ -62,8 +78,12 @@ export function LoginForm() {
         disabled={loading}
         className="w-full bg-[var(--accent)] px-4 py-2.5 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-60"
       >
-        {loading ? "Checking…" : "Enter console"}
+        {loading ? "Signing in…" : "Sign in"}
       </button>
+      <p className="text-xs text-[var(--muted)]">
+        Session lasts 30 days (httpOnly cookie). Create an operator with{" "}
+        <code>scripts/create_operator.py</code>.
+      </p>
     </form>
   );
 }

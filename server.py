@@ -20,6 +20,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+import auth_ops
 import bot_flow
 import db
 import store
@@ -38,10 +39,31 @@ def _admin_token() -> str:
     return token
 
 
-def _require_admin(x_admin_token: Optional[str]) -> None:
+def _require_admin(
+    x_admin_token: Optional[str] = None,
+    authorization: Optional[str] = None,
+) -> None:
+    """Accept machine token OR operator session (Bearer / X-Admin-Session)."""
     expected = _admin_token()
-    if not x_admin_token or not secrets.compare_digest(x_admin_token, expected):
-        raise HTTPException(status_code=401, detail="Invalid admin token")
+    if x_admin_token and secrets.compare_digest(x_admin_token, expected):
+        return
+
+    session = None
+    if authorization and authorization.lower().startswith("bearer "):
+        session = authorization[7:].strip()
+    if not session and x_admin_token and "." in x_admin_token:
+        # Next may send the session cookie value as X-Admin-Token
+        session = x_admin_token.strip()
+
+    if session and auth_ops.parse_session(session):
+        return
+
+    raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+class OperatorLoginBody(BaseModel):
+    username: str = Field(..., min_length=3)
+    password: str = Field(..., min_length=8)
 
 _poll_task: asyncio.Task | None = None
 _bot_id: int | None = None
@@ -335,10 +357,53 @@ async def telegram_webhook(
     return {"ok": True}
 
 
+@app.post("/admin/auth/login")
+def admin_login(body: OperatorLoginBody):
+    """Username/password for Next.js admin → returns long-lived session token."""
+    op = auth_ops.authenticate_operator(body.username, body.password)
+    if not op:
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    token = auth_ops.issue_session(op)
+    return {
+        "ok": True,
+        "token": token,
+        "expires_in": auth_ops.SESSION_TTL_SEC,
+        "operator": {"id": op["id"], "username": op["username"]},
+    }
+
+
+@app.get("/admin/auth/me")
+def admin_me(
+    x_admin_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
+    _require_admin(x_admin_token, authorization)
+    session = None
+    if authorization and authorization.lower().startswith("bearer "):
+        session = authorization[7:].strip()
+    elif x_admin_token and "." in x_admin_token:
+        session = x_admin_token
+    payload = auth_ops.parse_session(session or "") if session else None
+    machine = False
+    if x_admin_token:
+        expected = _admin_token()
+        machine = len(x_admin_token) == len(expected) and secrets.compare_digest(
+            x_admin_token, expected
+        )
+    return {
+        "ok": True,
+        "operator": payload,
+        "machine_token": machine,
+    }
+
+
 @app.get("/admin/users")
-def admin_list_users(x_admin_token: Optional[str] = Header(default=None)):
+def admin_list_users(
+    x_admin_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
     """Customer rows from the single Supabase `users` table (for Next.js admin later)."""
-    _require_admin(x_admin_token)
+    _require_admin(x_admin_token, authorization)
     res = (
         db.get_client()
         .table("users")
@@ -355,8 +420,11 @@ def admin_list_users(x_admin_token: Optional[str] = Header(default=None)):
 
 
 @app.get("/admin/channels")
-def admin_list_channels(x_admin_token: Optional[str] = Header(default=None)):
-    _require_admin(x_admin_token)
+def admin_list_channels(
+    x_admin_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
+    _require_admin(x_admin_token, authorization)
     channels = db.list_all_channels()
     enriched = []
     for ch in channels:
@@ -380,9 +448,10 @@ def admin_list_channels(x_admin_token: Optional[str] = Header(default=None)):
 def admin_revoke_channel(
     chat_id: int,
     x_admin_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
 ):
     """Revoke channel in Supabase and make the bot leave."""
-    _require_admin(x_admin_token)
+    _require_admin(x_admin_token, authorization)
     revoked = db.revoke_channel(chat_id=chat_id)
     left = False
     leave_error = None
@@ -403,9 +472,10 @@ def admin_revoke_channel(
 def admin_leave_channel(
     chat_id: int,
     x_admin_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
 ):
     """Force bot to leave a channel (does not change DB unless already revoked)."""
-    _require_admin(x_admin_token)
+    _require_admin(x_admin_token, authorization)
     try:
         tg.leave_chat(tg.bot_token(), chat_id)
     except Exception as exc:  # noqa: BLE001

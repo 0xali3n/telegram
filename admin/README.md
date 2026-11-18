@@ -14,7 +14,19 @@ npm install
 npm run dev
 ```
 
-Open http://127.0.0.1:3000 — sign in with `ADMIN_API_TOKEN` from the bot `.env`.
+Open http://127.0.0.1:3000 — sign in with **username/password**.
+
+### One-time: create operator
+
+1. Run `supabase/operators.sql` in Supabase SQL Editor  
+2. Create login:
+
+```bash
+cd ..
+.venv/bin/python scripts/create_operator.py yourname
+```
+
+Session cookie lasts **30 days**.
 
 ## Production (recommended)
 
