@@ -99,6 +99,18 @@ def send_message(token: str, chat_id: str, text: str) -> dict:
     )
 
 
+def delete_message(token: str, chat_id: str | int, message_id: int) -> dict:
+    """Delete a channel/group message. Bot needs can_delete_messages admin right."""
+    return api_call(
+        token,
+        "deleteMessage",
+        {
+            "chat_id": chat_id,
+            "message_id": message_id,
+        },
+    )
+
+
 def delete_webhook(token: str) -> dict:
     return api_call(token, "deleteWebhook", {"drop_pending_updates": False})
 

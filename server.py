@@ -27,6 +27,7 @@ _poll_status = {
     "last_error": None,
     "updates_seen": 0,
     "echoed": 0,
+    "deleted": 0,
     "echo_enabled": True,
 }
 
@@ -102,7 +103,19 @@ async def _poll_loop() -> None:
 
                 if _should_echo(item, bot_id, dest):
                     out = _build_echo_text(item)
+                    # 1) post tagged version  2) delete the admin's original short post
                     await asyncio.to_thread(tg.send_message, token, dest, out)
+                    try:
+                        await asyncio.to_thread(
+                            tg.delete_message,
+                            token,
+                            item["chat_id"],
+                            int(item["message_id"]),
+                        )
+                        _poll_status["deleted"] = _poll_status.get("deleted", 0) + 1
+                    except Exception as del_exc:  # noqa: BLE001
+                        # Keep going even if delete fails (usually missing Delete Messages right)
+                        _poll_status["last_error"] = f"posted ok, delete failed: {del_exc}"
                     _poll_status["echoed"] += 1
 
             _poll_status["last_error"] = None
@@ -286,13 +299,14 @@ def live():
     echo: <strong id="echo">{'on' if _poll_status.get('echo_enabled') else 'off'}</strong> ·
     updates: <strong id="seen">{_poll_status.get("updates_seen", 0)}</strong> ·
     echoed: <strong id="echoed">{_poll_status.get("echoed", 0)}</strong> ·
+    deleted: <strong id="deleted">{_poll_status.get("deleted", 0)}</strong> ·
     <a href="/incoming">JSON</a> ·
     <a href="/docs">API docs</a>
   </p>
   {err_html}
   <p class="meta">
-    Auto-echo: an <strong>admin posts in the channel</strong> → bot adds tagline → posts again in the
-    <strong>same channel</strong>. Bot’s own tagged posts are ignored (no loop). DMs/groups ignored.
+    Auto-echo: admin posts in channel → bot posts tagged version → <strong>deletes original</strong>.
+    Bot needs channel right: <strong>Delete Messages</strong>. DMs/groups ignored.
   </p>
   <div id="feed">{body}</div>
   <script>
@@ -314,6 +328,7 @@ def live():
       document.getElementById('echo').textContent = p.echo_enabled ? 'on' : 'off';
       document.getElementById('seen').textContent = p.updates_seen ?? 0;
       document.getElementById('echoed').textContent = p.echoed ?? 0;
+      document.getElementById('deleted').textContent = p.deleted ?? 0;
       const err = document.getElementById('err');
       if (p.last_error) {{
         err.hidden = false;
