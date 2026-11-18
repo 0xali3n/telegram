@@ -68,10 +68,10 @@ Migrate old 4-table layout: `supabase/migrate_to_one_table.sql`
 ## Build order (only this)
 
 1. ✅ Bot + Supabase + access gate + UX (done locally)
-2. ▶ Deploy FastAPI to Hostinger VPS (24/7)
-3. Point domain + SSL
-4. Flip `TELEGRAM_MODE=webhook`
-5. Next.js admin → FastAPI
+2. ✅ Next.js admin → FastAPI (`admin/` app)
+3. ▶ Deploy FastAPI + admin to Hostinger VPS (24/7)
+4. Point domain + SSL
+5. Flip `TELEGRAM_MODE=webhook`
 6. Razorpay
 7. Optional AI rewrite endpoint
 

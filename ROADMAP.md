@@ -9,17 +9,17 @@
 - ✅ Fast UX (few taps, `/menu`, auto-connect)
 - ✅ Webhook-ready code (`TELEGRAM_MODE=webhook`)
 - ✅ Hostinger deploy files (`deploy/`)
+- ✅ Next.js admin (`admin/`) → FastAPI only
 
 ## Now (you + VPS)
 1. ▶ **Hostinger VPS** — follow `deploy/HOSTINGER.md`
-2. Domain + SSL → public `/health`
+2. Domain + SSL → public `/health` + admin site
 3. Flip `TELEGRAM_MODE=webhook` + `WEBHOOK_URL`
 
 ## Next product
 4. Razorpay / UPI (replace “I've paid” stub)
 5. Per-channel custom tagline on `users`
-6. Next.js admin UI → FastAPI `/admin/*` only (no secret keys in browser)
-7. Optional AI rewrite endpoint on FastAPI
+6. Optional AI rewrite endpoint on FastAPI
 
 ## Do not do
 - Rewrite bot in Node

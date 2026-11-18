@@ -1,0 +1,65 @@
+import { apiBaseUrl, getAdminToken } from "./auth";
+import type { BotInfo, ChannelRow, Health, UserRow } from "./types";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function adminFetch(path: string, init: RequestInit = {}) {
+  const token = await getAdminToken();
+  if (!token) {
+    throw new ApiError(401, "Not signed in");
+  }
+  const res = await fetch(`${apiBaseUrl()}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Admin-Token": token,
+      ...(init.headers || {}),
+    },
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ApiError(res.status, text || res.statusText);
+  }
+  return res.json();
+}
+
+export async function fetchHealth(): Promise<Health> {
+  const res = await fetch(`${apiBaseUrl()}/health`, { cache: "no-store" });
+  if (!res.ok) throw new ApiError(res.status, "Health check failed");
+  return res.json();
+}
+
+export async function fetchBot(): Promise<BotInfo> {
+  const res = await fetch(`${apiBaseUrl()}/bot`, { cache: "no-store" });
+  if (!res.ok) throw new ApiError(res.status, "Bot check failed");
+  return res.json();
+}
+
+export async function fetchUsers(): Promise<UserRow[]> {
+  const data = await adminFetch("/admin/users");
+  return data.users || [];
+}
+
+export async function fetchChannels(): Promise<ChannelRow[]> {
+  const data = await adminFetch("/admin/channels");
+  return data.channels || [];
+}
+
+export async function revokeChannel(chatId: number) {
+  return adminFetch(`/admin/channels/${chatId}`, { method: "DELETE" });
+}
+
+export async function verifyAdminToken(token: string): Promise<boolean> {
+  const res = await fetch(`${apiBaseUrl()}/admin/users`, {
+    headers: { "X-Admin-Token": token },
+    cache: "no-store",
+  });
+  return res.ok;
+}

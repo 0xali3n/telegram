@@ -1,0 +1,34 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #eef2ee;
+  --bg-elevated: #f7faf7;
+  --ink: #122018;
+  --muted: #5c6b62;
+  --line: #c9d4cc;
+  --accent: #1a6b48;
+  --accent-soft: #d8eee3;
+  --warn: #9a5b12;
+  --danger: #9b2c2c;
+  --ok: #1a6b48;
+}
+
+body {
+  color: var(--ink);
+  background:
+    radial-gradient(1200px 600px at 10% -10%, #d9ebe2 0%, transparent 55%),
+    radial-gradient(900px 500px at 100% 0%, #e4e9df 0%, transparent 50%),
+    var(--bg);
+  min-height: 100vh;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+::selection {
+  background: var(--accent-soft);
+}

@@ -34,7 +34,18 @@ Copy `.env.example` → `.env` and fill secrets (never commit `.env`).
 4. **Add me to channel** (all admin toggles ON) — auto-connects  
 5. Post a short draft in the channel → tagline + delete draft  
 
-## Admin API (for future Next.js)
+## Admin UI (Next.js)
+
+```bash
+cd admin
+cp .env.example .env.local   # API_BASE_URL=http://127.0.0.1:8000
+npm install
+npm run dev
+```
+
+Open http://127.0.0.1:3000 — sign in with `ADMIN_API_TOKEN` from root `.env`.
+
+### Admin API (what the UI calls)
 
 Header: `X-Admin-Token: <ADMIN_API_TOKEN>`
 
