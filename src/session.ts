@@ -6,6 +6,7 @@
 import * as db from "./db.js";
 import {
   applyExpiryInPlace,
+  daysRemaining,
   formatPeriod,
   formatShortDate,
   isPlanLive,
@@ -71,9 +72,7 @@ export function bundleFrom(user: UserRow | null) {
     selectedPlan: user?.selected_plan || null,
     planStartedAt: startedAt,
     planExpiresAt: expiresAt,
-    daysLeft: expiresAt
-      ? Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86_400_000))
-      : null,
+    daysLeft: daysRemaining(expiresAt),
     channelSlots: { used: slotUsed, max: plan?.max_channels ?? 0 },
   };
 }
@@ -98,9 +97,8 @@ export async function ensure(
 ): Promise<UserRow | null> {
   const cached = users.get(telegramId);
   if (cached) {
-    if (applyExpiryInPlace(cached)) {
-      void db.markPlanExpired(telegramId).catch(() => undefined);
-    }
+    // In-memory day math only — no Supabase write on every chat
+    applyExpiryInPlace(cached);
     touchProfile(telegramId, hint?.username, hint?.firstName);
     return cached;
   }

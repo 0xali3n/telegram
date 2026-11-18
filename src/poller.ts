@@ -1,6 +1,7 @@
 import { botToken, echoEnabled, echoMarker, echoSuffix, env, telegramMode } from "./config.js";
 import * as botFlow from "./botFlow.js";
 import * as db from "./db.js";
+import { PLAN_SYNC_MS } from "./plan.js";
 import { warmPaymentQr } from "./paymentQr.js";
 import {
   getBotId,
@@ -42,7 +43,15 @@ function buildEchoText(item: any) {
 }
 
 let verifiedCache: { at: number; ids: Set<number> } | null = null;
-const VERIFIED_TTL_MS = 10_000;
+/** Full verified-channel scan at most every 2h (days-level plan UI). */
+const VERIFIED_TTL_MS = PLAN_SYNC_MS;
+let slowSyncTimer: ReturnType<typeof setInterval> | null = null;
+let lastSlowSyncAt = 0;
+
+/** Drop RAM cache after admin pause/approve/connect — next need refetches once. */
+export function invalidateVerifiedCache() {
+  verifiedCache = null;
+}
 
 async function verifiedChannelIds(): Promise<Set<number>> {
   if (verifiedCache && Date.now() - verifiedCache.at < VERIFIED_TTL_MS) {
@@ -52,6 +61,40 @@ async function verifiedChannelIds(): Promise<Set<number>> {
   verifiedCache = { at: Date.now(), ids };
   pollStatus.verified_channels = ids.size;
   return ids;
+}
+
+/** Expire due plans + refresh verified set — max once per PLAN_SYNC_MS. */
+export async function runSlowSync(force = false) {
+  const now = Date.now();
+  if (!force && now - lastSlowSyncAt < PLAN_SYNC_MS) return;
+  lastSlowSyncAt = now;
+  try {
+    const n = await db.sweepExpiredPlans();
+    pollStatus.last_expiry_sweep = new Date().toISOString();
+    pollStatus.expired_marked = n;
+  } catch (err: any) {
+    pollStatus.last_error = `expiry sweep: ${err?.message || err}`;
+  }
+  try {
+    verifiedCache = null;
+    await verifiedChannelIds();
+  } catch (err: any) {
+    pollStatus.last_error = `verified refresh: ${err?.message || err}`;
+  }
+}
+
+function startSlowSyncLoop() {
+  if (slowSyncTimer) return;
+  // Boot already did one sync — next pass in 2h
+  slowSyncTimer = setInterval(() => {
+    void runSlowSync(true);
+  }, PLAN_SYNC_MS);
+  slowSyncTimer.unref?.();
+}
+
+function stopSlowSyncLoop() {
+  if (slowSyncTimer) clearInterval(slowSyncTimer);
+  slowSyncTimer = null;
 }
 
 export async function handleUpdate(token: string, update: any) {
@@ -108,8 +151,18 @@ async function bootBot() {
   const me = await tg.getMe(token);
   setBotIdentity(Number(me.id), me.username || "Ind_ProtectionBot", me.first_name || "Ind Protection");
   await botFlow.registerBotCommands(token);
+  // One boot sync only — then every 2h via startSlowSyncLoop
   try {
-    pollStatus.verified_channels = (await db.listVerifiedChannelIds()).size;
+    const n = await db.sweepExpiredPlans();
+    pollStatus.last_expiry_sweep = new Date().toISOString();
+    pollStatus.expired_marked = n;
+    lastSlowSyncAt = Date.now();
+  } catch {
+    /* optional */
+  }
+  try {
+    verifiedCache = null;
+    await verifiedChannelIds();
   } catch {
     pollStatus.verified_channels = 0;
   }
@@ -179,6 +232,7 @@ async function webhookBoot() {
 export async function startTelegram() {
   const mode = telegramMode();
   pollStatus.mode = mode;
+  startSlowSyncLoop();
   if (mode === "webhook") {
     await webhookBoot();
     return;
@@ -188,6 +242,7 @@ export async function startTelegram() {
 }
 
 export function stopTelegram() {
+  stopSlowSyncLoop();
   pollAbort?.abort();
   pollAbort = null;
   pollStatus.running = false;

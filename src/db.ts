@@ -6,8 +6,10 @@ import {
 } from "./config.js";
 import {
   applyExpiryInPlace,
+  daysRemaining,
   isPlanLive,
   nextPeriodBounds,
+  PLAN_SYNC_MS,
   resolveExpiresAt,
   resolveStartedAt,
 } from "./plan.js";
@@ -20,7 +22,8 @@ export type PaymentSettings = {
 };
 
 let paymentCache: { at: number; value: PaymentSettings } | null = null;
-const PAYMENT_CACHE_MS = 30_000;
+/** Wallet rarely changes — 2h cache (same cadence as plan sync). */
+const PAYMENT_CACHE_MS = PLAN_SYNC_MS;
 
 function toPaymentSettings(row: {
   id?: number;
@@ -160,9 +163,8 @@ async function saveChannels(telegramId: number, channels: any[]) {
 export async function getUser(telegramId: number) {
   const { data } = await getClient().from("users").select("*").eq("telegram_id", telegramId).limit(1);
   const user = data?.[0] || null;
-  if (user && applyExpiryInPlace(user)) {
-    void markPlanExpired(telegramId).catch(() => undefined);
-  }
+  // Days-left is local math only — never write expiry on every read
+  if (user) applyExpiryInPlace(user);
   return user;
 }
 
@@ -226,6 +228,25 @@ export async function markPlanExpired(telegramId: number) {
     .from("users")
     .update({ plan_status: "expired", updated_at: nowIso() })
     .eq("telegram_id", telegramId);
+}
+
+/**
+ * Rare batch write: mark due plans expired in Supabase.
+ * Call at most every ~2h — UI already treats past plan_expires_at as dead in RAM.
+ */
+export async function sweepExpiredPlans(): Promise<number> {
+  const { data } = await getClient()
+    .from("users")
+    .select("telegram_id,plan_status,plan_expires_at,paid_at,plan_started_at")
+    .eq("plan_status", "active");
+  const due: number[] = [];
+  for (const row of data || []) {
+    if (applyExpiryInPlace(row)) due.push(Number(row.telegram_id));
+  }
+  if (!due.length) return 0;
+  // Chunked updates — one write per expired user (rare)
+  await Promise.all(due.map((id) => markPlanExpired(id).catch(() => undefined)));
+  return due.length;
 }
 
 export async function createSubscription(telegramId: number, planCode: string) {
@@ -397,10 +418,7 @@ export async function listVerifiedChannelIds(): Promise<Set<number>> {
   const { data } = await getClient().from("users").select("*").eq("plan_status", "active");
   const ids = new Set<number>();
   for (const user of data || []) {
-    if (applyExpiryInPlace(user)) {
-      void markPlanExpired(Number(user.telegram_id)).catch(() => undefined);
-      continue;
-    }
+    // Local date check only — persistence happens in sweepExpiredPlans (2h)
     if (!isPlanLive(user)) continue;
     for (const ch of channelsList(user)) {
       if (ch.paused) continue;
@@ -501,9 +519,7 @@ export async function adminOverviewStats() {
       paid_at: user.paid_at,
       plan_started_at: startedAt,
       plan_expires_at: expiresAt,
-      days_remaining: expiresAt
-        ? Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86_400_000))
-        : null,
+      days_remaining: daysRemaining(expiresAt),
       channel_username: user.channel_username,
       channel_chat_id: user.channel_chat_id,
       channel_title: user.channel_title,

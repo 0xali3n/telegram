@@ -10,6 +10,7 @@ import {
   getBotSnapshot,
   getBotUsername,
   handleUpdate,
+  invalidateVerifiedCache,
   pollStatus,
   startTelegram,
   stopTelegram,
@@ -209,6 +210,7 @@ export function createApp() {
       }
       const sub = await db.markSubscriptionPaid(telegramId);
       await session.refresh(telegramId);
+      invalidateVerifiedCache();
       try {
         await botFlow.notifyPaymentApproved(botToken(), telegramId, getBotUsername());
       } catch (notifyErr: any) {
@@ -230,7 +232,7 @@ export function createApp() {
         return;
       }
       if (updated.telegram_id) await session.refresh(Number(updated.telegram_id));
-      pollStatus.verified_channels = (await db.listVerifiedChannelIds()).size;
+      invalidateVerifiedCache();
       res.json({ ok: true, channel: updated, paused: true });
     } catch (err) {
       next(err);
@@ -246,7 +248,7 @@ export function createApp() {
         return;
       }
       if (updated.telegram_id) await session.refresh(Number(updated.telegram_id));
-      pollStatus.verified_channels = (await db.listVerifiedChannelIds()).size;
+      invalidateVerifiedCache();
       res.json({ ok: true, channel: updated, paused: false });
     } catch (err) {
       next(err);
@@ -266,7 +268,7 @@ export function createApp() {
       } catch (exc: any) {
         leave_error = String(exc?.message || exc);
       }
-      pollStatus.verified_channels = (await db.listVerifiedChannelIds()).size;
+      invalidateVerifiedCache();
       res.json({ ok: true, revoked, left, leave_error });
     } catch (err) {
       next(err);
