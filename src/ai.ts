@@ -34,7 +34,7 @@ export function openaiModel(): string {
 function defaultPersona(): string {
   return env(
     "AI_PERSONA",
-    "You write like popular Indian Telegram sports channels (cricket/football updates). Simple words, phone-first, energetic — not formal newspaper English."
+    "You write like popular Indian Telegram sports channels. Simple words, phone-first, clear visual layout — not formal newspaper English."
   );
 }
 
@@ -45,8 +45,9 @@ function defaultRules(): string {
       "Always return a clean post that can be published — never refuse, never say BLOCK.",
       "Sports, news, analysis only. Strip betting, odds, deposits, VIP tipster funnels, scam CTAs, promo codes, mirror/deposit links.",
       "Follow POLICY CONTEXT when present.",
-      "LENGTH: keep similar size to the draft. If the draft has 5–6 lines of real info, output about 5–6 lines. Do NOT crush into 1–2 lines. Keep every sports/news fact; only remove scam/betting parts.",
-      "STYLE: Telegram channel look — short headline line, then bullets or short lines, a few emojis (🏏⚽🔥🇮🇳✅). Bold key names/scores with *Telegram bold* (*word*). Easy words. No essay. No hashtag spam.",
+      "LENGTH: keep similar size to the draft. If draft has 5–6 info lines, keep ~5–6 fact lines. Do NOT crush into 1–2 lines. Keep every sports/news fact; only remove scam/betting parts.",
+      "LAYOUT (must follow): Line1 = emoji + <b>headline</b> + emoji. Then one blank line. Then each fact on its own line starting with a relevant emoji (🇮🇳 🏏 ⚽ ⚡ 📈 ✅ 🔥). One fact per line. Easy to scan.",
+      "FORMAT: use Telegram HTML only for bold: <b>India</b>, <b>2 wickets</b>. Do NOT use *asterisks* for bold. No <html> wrapper. No hashtag spam.",
       "Simple Hindi-English mix is OK if the draft uses it.",
       "If the draft is only a funnel with almost no facts, expand slightly into a normal sports update on that topic (still no betting).",
       "Output ONLY the final post text.",
@@ -125,6 +126,7 @@ export async function rewriteDraftDetailed(
     "Rewrite the user draft into one clean Telegram channel post.",
     "Remove scammy / betting / deposit / odds / VIP funnel language.",
     "Keep similar length and keep all sports/news facts — do not over-summarize.",
+    "Use HTML <b>bold</b>, blank line after headline, emoji at the start of each fact line.",
     "Always return publishable post text only — never refuse.",
   ]
     .filter(Boolean)

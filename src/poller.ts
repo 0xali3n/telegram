@@ -2,6 +2,7 @@ import { rewriteDraftDetailed, aiEnabled, openaiModel } from "./ai.js";
 import { botToken, echoEnabled, echoMarker, echoSuffix, env, telegramMode } from "./config.js";
 import * as botFlow from "./botFlow.js";
 import * as db from "./db.js";
+import { buildEchoHtml } from "./formatPost.js";
 import { moderationEnabled } from "./moderation.js";
 import { PLAN_SYNC_MS } from "./plan.js";
 import { policyIndexStatus, ragEnabled } from "./policyRag.js";
@@ -43,7 +44,7 @@ function shouldEcho(item: any, id: number, verifiedIds: Set<number>) {
 
 async function buildEchoText(item: any): Promise<string> {
   const raw = (item.text || "").trim();
-  if (!aiEnabled()) return (raw + echoSuffix()).trim();
+  if (!aiEnabled()) return buildEchoHtml(raw);
   try {
     const result = await rewriteDraftDetailed(raw);
     pollStatus.ai_rewrites = Number(pollStatus.ai_rewrites || 0) + 1;
@@ -53,12 +54,12 @@ async function buildEchoText(item: any): Promise<string> {
     if (result.sanitized) {
       pollStatus.ai_sanitized = Number(pollStatus.ai_sanitized || 0) + 1;
     }
-    return (result.text + echoSuffix()).trim();
+    return buildEchoHtml(result.text);
   } catch (err: any) {
     // Fail open — still post original draft if AI is down
     pollStatus.last_error = `ai rewrite: ${err?.message || err}`;
     pollStatus.ai_errors = Number(pollStatus.ai_errors || 0) + 1;
-    return (raw + echoSuffix()).trim();
+    return buildEchoHtml(raw);
   }
 }
 
@@ -154,7 +155,7 @@ export async function handleUpdate(token: string, update: any) {
   const verifiedIds = await verifiedChannelIds();
   if (shouldEcho(item, id, verifiedIds)) {
     const out = await buildEchoText(item);
-    await tg.sendMessage(token, item.chat_id, out);
+    await tg.sendMessage(token, item.chat_id, out, { parse_mode: "HTML" });
     try {
       await tg.deleteMessage(token, item.chat_id, Number(item.message_id));
       pollStatus.deleted = Number(pollStatus.deleted || 0) + 1;

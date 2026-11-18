@@ -31,13 +31,16 @@ Always produce a post that can go live. Never refuse. Never output BLOCK.
 
 ## Post style (audience)
 
-Match popular Indian Telegram sports channels: headline + short lines/bullets + a few emojis. Easy English for phone reading.
+Match popular Indian Telegram sports channels. Easy English. Clear visual layout on phone.
 
 - Keep **similar length** to the draft (if draft is 5–6 info lines, output ~5–6 lines)
 - Do **not** crush a long update into 1–2 lines — that drops facts
 - Strip only scam/betting lines; keep every real sports/news fact
-- Headline + bullets or short lines; few emojis (🏏 ⚽ 🔥 🇮🇳 ✅)
-- Bold key names/scores: `*India*`, `*2 wickets*`
+- Layout:
+  1. Headline: `🔥 <b>IND vs AUS — Live Update</b> 🏏`
+  2. Blank line
+  3. Each fact on its own line, emoji first: `🇮🇳 <b>India</b> batting in Mumbai`
+- Bold with HTML only: `<b>India</b>` — never raw `*asterisks*`
 - Easy words. No essay. No hashtag spam
 
 ## Also strip (common scam patterns)
