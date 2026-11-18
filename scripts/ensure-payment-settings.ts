@@ -1,13 +1,13 @@
 import * as db from "../src/db.js";
+import { getPaymentQr, warmPaymentQr } from "../src/paymentQr.js";
 
 async function main() {
   const s = await db.getPaymentSettings(true);
-  console.log({
-    address: s.trc20_address,
-    network: s.network_label,
-    qr: s.qr_url.slice(0, 72) + "…",
-  });
-  console.log("OK — change wallet only in Supabase table payment_settings");
+  console.log({ address: s.trc20_address, network: s.network_label });
+  await warmPaymentQr(s.trc20_address);
+  const qr = await getPaymentQr(s.trc20_address);
+  console.log("qr_cache:", qr.kind === "file_id" ? `file_id ${qr.fileId.slice(0, 16)}…` : `png ${qr.buffer.length} bytes`);
+  console.log("OK — QR generated once; reused until wallet address changes in Supabase");
 }
 
 main().catch((e) => {

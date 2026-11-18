@@ -1,4 +1,5 @@
 import * as db from "./db.js";
+import { getPaymentQr, rememberQrFileId } from "./paymentQr.js";
 import { getBotId, getBotUsername } from "./runtime.js";
 import * as tg from "./tg.js";
 
@@ -120,11 +121,9 @@ async function remember(chatId: number, messageId?: number | null) {
   uiMsgs.set(chatId, list.slice(-8));
 }
 
-async function clearUi(token: string, chatId: number, alsoDelete?: number | null) {
-  const ids = [...(uiMsgs.get(chatId) || [])];
-  if (alsoDelete != null) ids.push(Number(alsoDelete));
-  uiMsgs.set(chatId, []);
-  await Promise.all(
+function queueDelete(token: string, chatId: number, ids: number[]) {
+  // Don't block the next send on delete latency
+  void Promise.all(
     [...new Set(ids)].map(async (id) => {
       try {
         await tg.deleteMessage(token, chatId, id);
@@ -135,30 +134,42 @@ async function clearUi(token: string, chatId: number, alsoDelete?: number | null
   );
 }
 
+function takeUiIds(chatId: number, alsoDelete?: number | null) {
+  const ids = [...(uiMsgs.get(chatId) || [])];
+  if (alsoDelete != null) ids.push(Number(alsoDelete));
+  uiMsgs.set(chatId, []);
+  return ids;
+}
+
 async function present(
   token: string,
   chatId: number,
   text: string,
   replyMarkup?: ReplyMarkup,
-  opts: { replaceMessageId?: number | null; asPhoto?: boolean; photoUrl?: string } = {}
+  opts: {
+    replaceMessageId?: number | null;
+    asPhoto?: boolean;
+    photo?: string | Buffer;
+  } = {}
 ) {
-  await clearUi(token, chatId, opts.replaceMessageId ?? null);
+  const oldIds = takeUiIds(chatId, opts.replaceMessageId ?? null);
 
-  if (opts.asPhoto && opts.photoUrl) {
-    const msg = await tg.sendPhoto(token, chatId, opts.photoUrl, {
+  let msg: any;
+  if (opts.asPhoto && opts.photo != null) {
+    msg = await tg.sendPhotoUpload(token, chatId, opts.photo, {
       caption: text,
       reply_markup: replyMarkup,
       parse_mode: "HTML",
     });
-    await remember(chatId, msg?.message_id);
-    return msg;
+  } else {
+    msg = await tg.sendMessage(token, chatId, text, {
+      reply_markup: replyMarkup,
+      parse_mode: "HTML",
+    });
   }
 
-  const msg = await tg.sendMessage(token, chatId, text, {
-    reply_markup: replyMarkup,
-    parse_mode: "HTML",
-  });
   await remember(chatId, msg?.message_id);
+  voidDelete(token, chatId, oldIds);
   return msg;
 }
 
@@ -306,11 +317,15 @@ async function showPayment(
   ].join("\n");
 
   try {
-    await present(token, telegramId, caption, paymentKb(address), {
+    const qr = await getPaymentQr(address);
+    const photo = qr.kind === "file_id" ? qr.fileId : qr.buffer;
+    const msg = await present(token, telegramId, caption, paymentKb(address), {
       replaceMessageId,
       asPhoto: true,
-      photoUrl: pay.qr_url,
+      photo,
     });
+    const fileId = tg.photoFileId(msg);
+    if (fileId) rememberQrFileId(address, fileId);
   } catch {
     await present(token, telegramId, caption, paymentKb(address), { replaceMessageId });
   }
@@ -618,7 +633,7 @@ export async function handleCallback(
 
   if (data === "verify:channel") {
     await tg.answerCallbackQuery(token, callbackId, "Checking…");
-    await clearUi(token, telegramId, msgId);
+    voidDelete(token, telegramId, takeUiIds(telegramId, msgId));
     await verifyLatestChannel(token, telegramId, botUsername);
     return;
   }

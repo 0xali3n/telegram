@@ -68,6 +68,41 @@ export async function sendPhoto(
   return apiCall(token, "sendPhoto", payload);
 }
 
+/** Upload PNG once (or reuse Telegram file_id). Avoids slow remote QR URL fetch. */
+export async function sendPhotoUpload(
+  token: string,
+  chatId: string | number,
+  photo: string | Buffer,
+  opts: { caption?: string; reply_markup?: unknown; parse_mode?: string } = {}
+) {
+  if (typeof photo === "string") {
+    return sendPhoto(token, chatId, photo, opts);
+  }
+
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append("photo", new Blob([new Uint8Array(photo)], { type: "image/png" }), "qr.png");
+  if (opts.caption) form.append("caption", opts.caption);
+  if (opts.parse_mode) form.append("parse_mode", opts.parse_mode);
+  if (opts.reply_markup) form.append("reply_markup", JSON.stringify(opts.reply_markup));
+
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+    method: "POST",
+    body: form,
+  });
+  const body = (await res.json()) as { ok: boolean; result?: any; description?: string };
+  if (!res.ok || !body.ok) {
+    throw new Error(`Telegram sendPhoto: ${body.description || res.status}`);
+  }
+  return body.result as any;
+}
+
+export function photoFileId(msg: any): string | null {
+  const sizes = msg?.photo;
+  if (!Array.isArray(sizes) || !sizes.length) return null;
+  return String(sizes[sizes.length - 1]?.file_id || "") || null;
+}
+
 export async function answerCallbackQuery(
   token: string,
   id: string,

@@ -2,6 +2,7 @@ import { botToken, echoEnabled, echoMarker, echoSuffix, env, telegramMode } from
 import * as botFlow from "./botFlow.js";
 import * as db from "./db.js";
 import { hub } from "./hub.js";
+import { warmPaymentQr } from "./paymentQr.js";
 import {
   getBotId,
   getBotSnapshot,
@@ -106,6 +107,12 @@ async function bootBot() {
     pollStatus.verified_channels = (await db.listVerifiedChannelIds()).size;
   } catch {
     pollStatus.verified_channels = 0;
+  }
+  try {
+    const pay = await db.getPaymentSettings(true);
+    await warmPaymentQr(pay.trc20_address);
+  } catch {
+    /* optional */
   }
   return token;
 }

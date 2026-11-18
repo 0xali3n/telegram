@@ -9,17 +9,11 @@ export type PaymentSettings = {
   id: number;
   network_label: string;
   trc20_address: string;
-  /** Always derived from address — never stored. Same wallet → same QR URL. */
-  qr_url: string;
   updated_at?: string | null;
 };
 
 let paymentCache: { at: number; value: PaymentSettings } | null = null;
 const PAYMENT_CACHE_MS = 30_000;
-
-function qrFromAddress(address: string) {
-  return `https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=12&data=${encodeURIComponent(address)}`;
-}
 
 function toPaymentSettings(row: {
   id?: number;
@@ -27,12 +21,10 @@ function toPaymentSettings(row: {
   trc20_address: string;
   updated_at?: string | null;
 }): PaymentSettings {
-  const address = String(row.trc20_address || "").trim();
   return {
     id: Number(row.id || 1),
     network_label: String(row.network_label || "USDT · TRC20").trim() || "USDT · TRC20",
-    trc20_address: address,
-    qr_url: qrFromAddress(address),
+    trc20_address: String(row.trc20_address || "").trim(),
     updated_at: row.updated_at || null,
   };
 }
