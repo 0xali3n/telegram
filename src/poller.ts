@@ -1,8 +1,15 @@
-import { rewriteDraft, aiEnabled, openaiModel } from "./ai.js";
+import {
+  rewriteDraftDetailed,
+  aiEnabled,
+  openaiModel,
+  PolicyBlockedError,
+} from "./ai.js";
 import { botToken, echoEnabled, echoMarker, echoSuffix, env, telegramMode } from "./config.js";
 import * as botFlow from "./botFlow.js";
 import * as db from "./db.js";
+import { moderationEnabled } from "./moderation.js";
 import { PLAN_SYNC_MS } from "./plan.js";
+import { policyIndexStatus, ragEnabled } from "./policyRag.js";
 import { warmPaymentQr } from "./paymentQr.js";
 import {
   getBotId,
@@ -39,21 +46,33 @@ function shouldEcho(item: any, id: number, verifiedIds: Set<number>) {
   return true;
 }
 
-async function buildEchoText(item: any) {
+type EchoBuild =
+  | { ok: true; text: string }
+  | { ok: false; blocked: true; reasons: string[] };
+
+async function buildEchoText(item: any): Promise<EchoBuild> {
   const raw = (item.text || "").trim();
-  let body = raw;
-  if (aiEnabled()) {
-    try {
-      body = await rewriteDraft(raw);
-      pollStatus.ai_rewrites = Number(pollStatus.ai_rewrites || 0) + 1;
-    } catch (err: any) {
-      // Fail open — still post original draft if AI is down
-      pollStatus.last_error = `ai rewrite: ${err?.message || err}`;
-      pollStatus.ai_errors = Number(pollStatus.ai_errors || 0) + 1;
-      body = raw;
-    }
+  if (!aiEnabled()) {
+    return { ok: true, text: (raw + echoSuffix()).trim() };
   }
-  return (body + echoSuffix()).trim();
+  try {
+    const result = await rewriteDraftDetailed(raw);
+    pollStatus.ai_rewrites = Number(pollStatus.ai_rewrites || 0) + 1;
+    if (result.ragHits) {
+      pollStatus.ai_rag_hits = Number(pollStatus.ai_rag_hits || 0) + result.ragHits;
+    }
+    return { ok: true, text: (result.text + echoSuffix()).trim() };
+  } catch (err: any) {
+    if (err instanceof PolicyBlockedError) {
+      pollStatus.ai_blocked = Number(pollStatus.ai_blocked || 0) + 1;
+      pollStatus.last_error = `ai blocked: ${err.reasons.join(",") || err.message}`;
+      return { ok: false, blocked: true, reasons: err.reasons };
+    }
+    // Fail open — still post original draft if AI is down
+    pollStatus.last_error = `ai rewrite: ${err?.message || err}`;
+    pollStatus.ai_errors = Number(pollStatus.ai_errors || 0) + 1;
+    return { ok: true, text: (raw + echoSuffix()).trim() };
+  }
 }
 
 let verifiedCache: { at: number; ids: Set<number> } | null = null;
@@ -147,8 +166,12 @@ export async function handleUpdate(token: string, update: any) {
   // Only channel posts need the verified-id list (echo)
   const verifiedIds = await verifiedChannelIds();
   if (shouldEcho(item, id, verifiedIds)) {
-    const out = await buildEchoText(item);
-    await tg.sendMessage(token, item.chat_id, out);
+    const built = await buildEchoText(item);
+    if (!built.ok) {
+      // Leave original draft so the owner sees it was not republished
+      return;
+    }
+    await tg.sendMessage(token, item.chat_id, built.text);
     try {
       await tg.deleteMessage(token, item.chat_id, Number(item.message_id));
       pollStatus.deleted = Number(pollStatus.deleted || 0) + 1;
@@ -167,6 +190,9 @@ async function bootBot() {
   await botFlow.registerBotCommands(token);
   pollStatus.ai_enabled = aiEnabled();
   pollStatus.ai_model = aiEnabled() ? openaiModel() : null;
+  pollStatus.ai_rag = ragEnabled();
+  pollStatus.ai_moderation = moderationEnabled();
+  pollStatus.ai_policy_index = policyIndexStatus();
   // One boot sync only — then once per day via startSlowSyncLoop
   try {
     const n = await db.sweepExpiredPlans();
