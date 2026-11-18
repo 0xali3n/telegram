@@ -1,4 +1,6 @@
 .env
+node_modules/
+dist/
 .venv/
 venv/
 __pycache__/
@@ -9,3 +11,5 @@ posts/sent/
 data/
 *.egg-info/
 .pytest_cache/
+admin/.next/
+admin/node_modules/

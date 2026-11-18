@@ -1,0 +1,52 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const envPath = path.join(root, ".env");
+if (fs.existsSync(envPath)) dotenv.config({ path: envPath });
+else dotenv.config();
+
+export function env(name: string, fallback = ""): string {
+  return (process.env[name] || fallback).trim();
+}
+
+export function botToken(): string {
+  const token = env("TELEGRAM_BOT_TOKEN");
+  if (!token || token.startsWith("123456789")) {
+    throw new Error("Missing TELEGRAM_BOT_TOKEN in .env");
+  }
+  return token;
+}
+
+export function telegramMode(): "polling" | "webhook" {
+  return env("TELEGRAM_MODE", "polling").toLowerCase() === "webhook"
+    ? "webhook"
+    : "polling";
+}
+
+export function adminApiToken(): string {
+  const t = env("ADMIN_API_TOKEN");
+  if (!t) throw new Error("ADMIN_API_TOKEN missing in .env");
+  return t;
+}
+
+export function sessionSecret(): string {
+  return env("SESSION_SECRET") || adminApiToken();
+}
+
+export function echoEnabled(): boolean {
+  return ["1", "true", "yes", "on"].includes(env("AUTO_ECHO", "1").toLowerCase());
+}
+
+export function echoSuffix(): string {
+  return env("ECHO_SUFFIX", "\\n\\n— Ind Protection (auto)").replace(/\\n/g, "\n");
+}
+
+export function echoMarker(): string {
+  return env("ECHO_MARKER", "— Ind Protection (auto)");
+}
+
+export const PORT = Number(env("PORT", "8000")) || 8000;
+export const ROOT = root;

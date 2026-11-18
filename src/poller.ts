@@ -1,0 +1,180 @@
+import { botToken, echoEnabled, echoMarker, echoSuffix, env, telegramMode } from "./config.js";
+import * as botFlow from "./botFlow.js";
+import * as db from "./db.js";
+import { hub } from "./hub.js";
+import * as store from "./store.js";
+import * as tg from "./tg.js";
+
+export const pollStatus: Record<string, unknown> = {
+  running: false,
+  mode: "polling",
+  last_error: null,
+  updates_seen: 0,
+  echoed: 0,
+  deleted: 0,
+  echo_enabled: true,
+  allowed_joins: 0,
+  left_unauthorized: 0,
+};
+
+let botId: number | null = null;
+let botUsername = "Ind_ProtectionBot";
+let pollAbort: AbortController | null = null;
+
+export function getBotId() {
+  return botId;
+}
+
+export function getBotUsername() {
+  return botUsername;
+}
+
+function shouldEcho(item: any, id: number, verifiedIds: Set<number>) {
+  if (!echoEnabled()) return false;
+  const text = (item.text || "").trim();
+  if (!text) return false;
+  if (item.chat_type !== "channel") return false;
+  if (item.chat_id == null || !verifiedIds.has(Number(item.chat_id))) return false;
+  if (echoMarker() && text.includes(echoMarker())) return false;
+  if (item.from_is_bot || item.from_id === id) return false;
+  return true;
+}
+
+function buildEchoText(item: any) {
+  return ((item.text || "").trim() + echoSuffix()).trim();
+}
+
+export async function handleUpdate(token: string, update: any) {
+  pollStatus.updates_seen = Number(pollStatus.updates_seen || 0) + 1;
+  pollStatus.echo_enabled = echoEnabled();
+  const verifiedIds = await db.listVerifiedChannelIds();
+  pollStatus.verified_channels = verifiedIds.size;
+  const id = botId!;
+  const username = botUsername;
+
+  if (update.my_chat_member) {
+    const result = await botFlow.handleMyChatMember(token, update, id);
+    if (result?.action === "allowed") {
+      pollStatus.allowed_joins = Number(pollStatus.allowed_joins || 0) + 1;
+    } else if (result?.action === "left_unauthorized") {
+      pollStatus.left_unauthorized = Number(pollStatus.left_unauthorized || 0) + 1;
+      if (result.leave_error) pollStatus.last_error = `leave failed: ${result.leave_error}`;
+    }
+    return;
+  }
+
+  if (update.callback_query) {
+    await botFlow.handleCallback(token, update.callback_query, username);
+    return;
+  }
+
+  const msg = update.message;
+  if (msg && msg.chat?.type === "private") {
+    await botFlow.handlePrivateMessage(token, msg, username);
+    const item = tg.normalizeUpdate(update);
+    if (item && (item.text || "").trim()) {
+      const saved = store.addIncoming(item);
+      hub.publish(saved);
+    }
+    return;
+  }
+
+  const item = tg.normalizeUpdate(update);
+  if (!item || !(item.text || "").trim()) return;
+
+  const saved = store.addIncoming(item);
+  hub.publish(saved);
+
+  if (shouldEcho(item, id, verifiedIds)) {
+    const out = buildEchoText(item);
+    await tg.sendMessage(token, item.chat_id, out);
+    try {
+      await tg.deleteMessage(token, item.chat_id, Number(item.message_id));
+      pollStatus.deleted = Number(pollStatus.deleted || 0) + 1;
+    } catch (delExc: any) {
+      pollStatus.last_error = `posted ok, delete failed: ${delExc?.message || delExc}`;
+    }
+    pollStatus.echoed = Number(pollStatus.echoed || 0) + 1;
+  }
+}
+
+async function bootBot() {
+  await db.initDb();
+  const token = botToken();
+  const me = await tg.getMe(token);
+  botId = Number(me.id);
+  botUsername = me.username || "Ind_ProtectionBot";
+  await botFlow.registerBotCommands(token);
+  return token;
+}
+
+async function pollLoop(signal: AbortSignal) {
+  let offset: number | undefined;
+  pollStatus.running = true;
+  pollStatus.mode = "polling";
+  pollStatus.last_error = null;
+
+  try {
+    const token = await bootBot();
+    await tg.deleteWebhook(token, false);
+  } catch (exc: any) {
+    pollStatus.last_error = String(exc?.message || exc);
+    pollStatus.running = false;
+    return;
+  }
+
+  while (!signal.aborted) {
+    try {
+      const token = botToken();
+      const updates = await tg.getUpdates(token, offset, 25);
+      for (const update of updates) {
+        offset = Number(update.update_id) + 1;
+        await handleUpdate(token, update);
+      }
+      pollStatus.last_error = null;
+    } catch (exc: any) {
+      if (signal.aborted) break;
+      pollStatus.last_error = String(exc?.message || exc);
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+  pollStatus.running = false;
+}
+
+async function webhookBoot() {
+  pollStatus.mode = "webhook";
+  pollStatus.running = true;
+  pollStatus.last_error = null;
+  try {
+    const token = await bootBot();
+    const url = env("WEBHOOK_URL");
+    if (!url.startsWith("https://")) {
+      throw new Error("WEBHOOK_URL must be https://… (set domain + SSL first)");
+    }
+    const secret = env("WEBHOOK_SECRET") || undefined;
+    await tg.setWebhook(token, url, secret);
+    const info = await tg.getWebhookInfo(token);
+    pollStatus.webhook_url = info.url;
+    pollStatus.webhook_pending = info.pending_update_count;
+  } catch (exc: any) {
+    pollStatus.last_error = String(exc?.message || exc);
+    pollStatus.running = false;
+  }
+}
+
+export async function startTelegram() {
+  const mode = telegramMode();
+  pollStatus.mode = mode;
+  if (mode === "webhook") {
+    await webhookBoot();
+    return;
+  }
+  pollAbort = new AbortController();
+  void pollLoop(pollAbort.signal);
+}
+
+export function stopTelegram() {
+  pollAbort?.abort();
+  pollAbort = null;
+  pollStatus.running = false;
+}

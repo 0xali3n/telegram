@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# Always-on API + Telegram poller (keeps restarting if it crashes)
+# Always-on Node API + Telegram poller (keeps restarting if it crashes)
 set -uo pipefail
 cd "$(dirname "$0")"
 
-if [[ ! -d .venv ]]; then
-  python3 -m venv .venv
-  .venv/bin/pip install --upgrade pip
-  .venv/bin/pip install -r requirements.txt
+if [[ ! -d node_modules ]]; then
+  npm install
 fi
 
 if [[ ! -f .env ]]; then
@@ -23,17 +21,15 @@ fi
 
 echo "Starting always-on server on http://127.0.0.1:8000"
 echo "Live:  http://127.0.0.1:8000/live"
-echo "Docs:  http://127.0.0.1:8000/docs"
 echo "Stop with Ctrl+C"
 echo "If this window/process closes, the bot goes offline."
 
-# No --reload: file watcher restarts kill the Telegram poller mid-flight.
 # Loop so a crash comes back instead of leaving Telegram silent.
 while true; do
   echo ""
-  echo "[$(date '+%H:%M:%S')] uvicorn starting…"
-  .venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000
+  echo "[$(date '+%H:%M:%S')] node starting…"
+  npm start
   code=$?
-  echo "[$(date '+%H:%M:%S')] uvicorn exited ($code) — restarting in 2s"
+  echo "[$(date '+%H:%M:%S')] node exited ($code) — restarting in 2s"
   sleep 2
 done

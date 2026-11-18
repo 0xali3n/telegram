@@ -8,7 +8,7 @@ User=www-data
 Group=www-data
 WorkingDirectory=/opt/ind-protection
 EnvironmentFile=/opt/ind-protection/.env
-ExecStart=/opt/ind-protection/.venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000
+ExecStart=/usr/bin/npm start --prefix /opt/ind-protection
 Restart=always
 RestartSec=3
 

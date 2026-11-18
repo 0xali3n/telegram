@@ -1,19 +1,22 @@
-# Hostinger VPS — Python API only
+# Hostinger VPS — Node API only
 
 No Docker. No Next.js on the VPS.  
-Admin UI goes to **Vercel** (GitHub). This server only runs FastAPI + bot.
+Admin UI goes to **Vercel** (GitHub). This server only runs the Node API + bot.
 
 ## What you need
 
 - Hostinger VPS (Ubuntu 22.04/24.04, root)
 - Domain A record for API (e.g. `api.yourdomain.com` → VPS IP)
 - Repo + `.env` secrets on the server
+- Node.js 20+ (`node -v`)
 
 ## 1. Packages
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-venv python3-pip nginx certbot python3-certbot-nginx git
+sudo apt install -y nginx certbot python3-certbot-nginx git curl
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs
 ```
 
 ## 2. App
@@ -25,8 +28,7 @@ cd /opt/ind-protection
 git clone YOUR_REPO_URL .
 # or scp/rsync the project (you can omit uploading admin/ if you want)
 
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+npm install
 cp .env.example .env
 nano .env
 ```
@@ -78,12 +80,4 @@ In Vercel project env:
 API_BASE_URL=https://api.yourdomain.com
 ```
 
-Sign-in still uses `ADMIN_API_TOKEN` (pasted in login UI → httpOnly cookie). That token never needs to be in Vercel env.
-
-## Checklist
-
-- [ ] VPS SSH works
-- [ ] `systemctl status ind-protection` active
-- [ ] `https://api.yourdomain.com/health` OK
-- [ ] Bot replies in Telegram
-- [ ] Vercel admin loads and can list users
+Sign in with an `operators` username/password (seed: `admin` / `admin`).
