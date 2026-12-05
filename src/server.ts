@@ -3,7 +3,7 @@ import express, { type Request, type Response, type NextFunction } from "express
 import cors from "cors";
 import * as auth from "./auth.js";
 import * as botFlow from "./botFlow.js";
-import { botToken, env, portalBaseUrl, telegramMode } from "./config.js";
+import { bffSharedSecret, botToken, env, portalBaseUrl, telegramMode } from "./config.js";
 import * as db from "./db.js";
 import {
   getBotId,
@@ -16,6 +16,7 @@ import {
   stopTelegram,
 } from "./poller.js";
 import * as session from "./session.js";
+import * as publicApi from "./publicApi.js";
 import { resolveTelegramChat } from "./telegramIdentity.js";
 import * as tg from "./tg.js";
 
@@ -33,6 +34,27 @@ function requireAdminMw(req: Request, _res: Response, next: NextFunction) {
   } catch (err: any) {
     next(err);
   }
+}
+
+/** Vercel BFF only — blocks direct curl to /public/* without shared secret. */
+function requireBffMw(req: Request, res: Response, next: NextFunction) {
+  const expected = bffSharedSecret();
+  if (!expected) {
+    if (process.env.NODE_ENV === "production") {
+      res.status(503).json({ ok: false, error: "BFF_SHARED_SECRET not configured on API" });
+      return;
+    }
+    next();
+    return;
+  }
+  const got = String(req.header("x-bff-secret") || "").trim();
+  const a = Buffer.from(got);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    res.status(401).json({ ok: false, error: "Unauthorized" });
+    return;
+  }
+  next();
 }
 
 function requireAdminOrThrow(req: Request) {
@@ -146,9 +168,54 @@ export function createApp() {
         "GET /admin/settings": "master app settings",
         "PUT /admin/settings": "update master app settings",
         "DELETE /admin/channels/{chat_id}": "revoke + leave channel",
+        "POST /public/checkout/create": "landing checkout (no secrets on Vercel)",
+        "POST /public/checkout/mark-paid": "landing I’ve-paid claim",
+        "POST /public/portal/login": "customer portal login check",
+        "GET /portal/users/{id}/me": "portal profile (X-Admin-Token from BFF)",
         "POST /post": "post JSON to a verified channel",
       },
     });
+  });
+
+  /** Public landing checkout — Vercel BFF proxies here; only Hostinger holds Supabase keys. */
+  app.post("/public/checkout/create", requireBffMw, async (req, res, next) => {
+    try {
+      const result = await publicApi.checkoutCreate(req.body || {}, req);
+      if (result.headers) {
+        for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, v);
+      }
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/public/checkout/mark-paid", requireBffMw, async (req, res, next) => {
+    try {
+      const result = await publicApi.checkoutMarkPaid(req.body || {});
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/public/portal/login", requireBffMw, async (req, res, next) => {
+    try {
+      const result = await publicApi.portalLogin(req.body || {});
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/portal/users/:telegramId/me", requireAdminMw, async (req, res, next) => {
+    try {
+      const telegramId = Number(req.params.telegramId);
+      const result = await publicApi.portalProfile(telegramId);
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.post("/telegram/webhook", async (req, res, next) => {

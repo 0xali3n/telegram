@@ -5,12 +5,7 @@ const PORTAL_COOKIE = "tgp_portal";
 const MAX_AGE = 60 * 60 * 24 * 30;
 
 function secret() {
-  return (
-    process.env.SESSION_SECRET ||
-    process.env.ADMIN_API_TOKEN ||
-    process.env.SUPABASE_SECRET_KEY ||
-    "dev-session"
-  );
+  return process.env.SESSION_SECRET || process.env.ADMIN_API_TOKEN || "dev-session";
 }
 
 function sign(payload: object): string {

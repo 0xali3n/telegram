@@ -1082,11 +1082,11 @@ export async function issueCustomerCredentials(
 
   const existing = await getClient()
     .from("customer_accounts")
-    .select("id,username,password")
+    .select("telegram_id,username,password")
     .eq("telegram_id", tid)
     .maybeSingle();
 
-  if (existing.data?.id) {
+  if (existing.data?.telegram_id != null) {
     const keepUser = String(existing.data.username || "").trim().toLowerCase();
     const keepPass = String(existing.data.password || "");
     // Returning buyer: never rotate unless credentials are broken
@@ -1121,11 +1121,12 @@ export async function issueCustomerCredentials(
 }
 
 export async function authenticateCustomer(username: string, password: string) {
-  const { data } = await getClient()
+  const { data, error } = await getClient()
     .from("customer_accounts")
-    .select("id,telegram_id,username,password")
+    .select("telegram_id,username,password")
     .eq("username", username.trim().toLowerCase())
     .maybeSingle();
+  if (error) throw error;
   if (!data || String(data.password || "") !== password) return null;
   return { telegram_id: Number(data.telegram_id), username: String(data.username) };
 }
@@ -1272,6 +1273,62 @@ export async function getWebOrder(publicId: string) {
     .from("web_orders")
     .select("*")
     .eq("public_id", publicId)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+export async function countOpenWebOrders(telegramId: string, sinceIso: string): Promise<number> {
+  const { count, error } = await getClient()
+    .from("web_orders")
+    .select("id", { count: "exact", head: true })
+    .eq("telegram_id", telegramId)
+    .in("status", ["awaiting_payment", "submitted"])
+    .gte("created_at", sinceIso);
+  if (error) throw error;
+  return count ?? 0;
+}
+
+export async function insertWebOrder(row: Record<string, unknown>) {
+  const { data, error } = await getClient()
+    .from("web_orders")
+    .insert({ ...row, updated_at: nowIso() })
+    .select("*")
+    .single();
+  if (error) throw error;
+  return data as Record<string, unknown>;
+}
+
+/** True when this Telegram identity already has portal credentials. */
+export async function hasPortalLoginForIdentity(storedTelegramId: string): Promise<boolean> {
+  const needle = String(storedTelegramId || "")
+    .trim()
+    .toLowerCase();
+  if (!needle) return false;
+  let tid = NaN;
+  if (/^\d{5,15}$/.test(needle)) {
+    tid = Number(needle);
+  } else {
+    const byName = await findUserByUsername(needle);
+    if (byName?.telegram_id != null) tid = Number(byName.telegram_id);
+  }
+  if (!Number.isFinite(tid) || tid <= 0) return false;
+  const acc = await getCustomerAccount(tid);
+  return Boolean(acc?.username);
+}
+
+/** Landing “I’ve paid” — claim only; admin still approves. */
+export async function markWebOrderSubmitted(publicId: string) {
+  const { data, error } = await getClient()
+    .from("web_orders")
+    .update({
+      status: "submitted",
+      submitted_at: nowIso(),
+      updated_at: nowIso(),
+    })
+    .eq("public_id", publicId)
+    .eq("status", "awaiting_payment")
+    .select("*")
     .maybeSingle();
   if (error) throw error;
   return data;

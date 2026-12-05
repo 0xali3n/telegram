@@ -1,46 +1,97 @@
-# Deploy Next.js apps on Vercel (from GitHub)
+# Deploy order + env (Hostinger → Vercel)
 
-Three separate Vercel projects — one folder each. Same GitHub repo, **different Root Directory** so routes never collide.
+**Do Hostinger first**, then Vercel. Frontends call the API; if Vercel goes live before the API has `BFF_SHARED_SECRET`, checkout/login return 401.
 
-| App | Root Directory | Suggested subdomain |
+## 1) Hostinger (API + bot) — first
+
+Upload/pull this repo on the VPS, install, set `.env`, restart the Node process (`PORT=8000` or your proxy → `api.`).
+
+### Hostinger `.env` (required)
+
+```
+TELEGRAM_BOT_TOKEN=...
+SUPABASE_URL=...
+SUPABASE_SECRET_KEY=...
+ADMIN_API_TOKEN=long-random
+BFF_SHARED_SECRET=long-random-same-as-vercel
+SESSION_SECRET=long-random
+WEB_BASE_URL=https://YOURDOMAIN.com
+PORTAL_BASE_URL=https://portal.YOURDOMAIN.com
+PORT=8000
+```
+
+Optional: `PAYMENT_*` fallbacks (live wallet prefers Supabase `payment_settings`).
+
+Point DNS `api.YOURDOMAIN.com` → VPS. Confirm: `https://api.YOURDOMAIN.com/health`
+
+## 2) Vercel — three projects (after API is up)
+
+Same GitHub repo, **different Root Directory**.
+
+| Project | Root Directory | Domain |
 | --- | --- | --- |
-| Landing / checkout | `web` | `www` / apex |
-| Customer portal | `portal` | `portal.` |
+| Landing | `web` | apex + `www` |
+| Portal | `portal` | `portal.` |
 | Admin | `admin` | `admin.` |
 
-Bot/API stays on **Hostinger** (`api.`). Never put `TELEGRAM_BOT_TOKEN` or Supabase **secret** keys on Vercel.
+Push to `main` → Vercel auto-deploys each project.
 
-## GitHub
+### Env vars (Vercel dashboard → Settings → Environment Variables)
 
-1. Push this monorepo to GitHub.
-2. Each Vercel project → Import repo → set **Root Directory** as above.
+**All three (Production + Preview):**
 
-## Env vars (per project)
+| Name | Example | Notes |
+| --- | --- | --- |
+| `API_BASE_URL` | `https://api.YOURDOMAIN.com` | Server only — **not** `NEXT_PUBLIC_` |
 
-### All three (server)
+**Landing (`web`) also:**
 
-- `API_BASE_URL` = `https://api.YOURDOMAIN.com`
-
-### Public cross-links (so nav never hits the wrong app)
-
-| Project | Vars |
+| Name | Example |
 | --- | --- |
-| `web` | `NEXT_PUBLIC_PORTAL_URL=https://portal.YOURDOMAIN.com` · `NEXT_PUBLIC_ADMIN_URL` optional |
-| `portal` | `NEXT_PUBLIC_LANDING_URL=https://YOURDOMAIN.com` · `NEXT_PUBLIC_PORTAL_URL=https://portal.YOURDOMAIN.com` |
-| `admin` | `NEXT_PUBLIC_LANDING_URL=https://YOURDOMAIN.com` · `NEXT_PUBLIC_PORTAL_URL=https://portal.YOURDOMAIN.com` · `NEXT_PUBLIC_ADMIN_URL=https://admin.YOURDOMAIN.com` |
+| `BFF_SHARED_SECRET` | *same value as Hostinger* |
+| `NEXT_PUBLIC_PORTAL_URL` | `https://portal.YOURDOMAIN.com` |
+| `NEXT_PUBLIC_ADMIN_URL` | `https://admin.YOURDOMAIN.com` (optional) |
 
-Portal/web may also need `SUPABASE_URL` + **service** key only if those routes use Supabase server-side (never `NEXT_PUBLIC_` for secrets).
+Optional display-only: `NEXT_PUBLIC_PAYMENT_TRC20_ADDRESS`, `NEXT_PUBLIC_PAYMENT_NETWORK` (live wallet still from API).
 
-## Custom domains in Vercel
+**Portal also:**
 
-- Apex + `www` → project **web**
-- `portal.YOURDOMAIN.com` → project **portal**
-- `admin.YOURDOMAIN.com` → project **admin**
+| Name | Example |
+| --- | --- |
+| `BFF_SHARED_SECRET` | *same as Hostinger* |
+| `ADMIN_API_TOKEN` | *same as Hostinger* |
+| `SESSION_SECRET` | long random (cookie signing) |
+| `NEXT_PUBLIC_LANDING_URL` | `https://YOURDOMAIN.com` |
+| `NEXT_PUBLIC_PORTAL_URL` | `https://portal.YOURDOMAIN.com` |
 
-DNS: add records Vercel shows (usually CNAME to `cname.vercel-dns.com`).
+**Admin also:**
 
-## Do not
+| Name | Example |
+| --- | --- |
+| `ADMIN_API_TOKEN` | *same as Hostinger* |
+| `SESSION_SECRET` | long random |
+| `NEXT_PUBLIC_LANDING_URL` | `https://YOURDOMAIN.com` |
+| `NEXT_PUBLIC_PORTAL_URL` | `https://portal.YOURDOMAIN.com` |
+| `NEXT_PUBLIC_ADMIN_URL` | `https://admin.YOURDOMAIN.com` |
 
-- Deploy the repo root as one Vercel app (would mix apps / break builds)
-- Put Next.js on the Hostinger VPS
-- Share one Vercel URL for admin + portal (path collisions / cookie mess)
+### Never on Vercel
+
+- `SUPABASE_URL` / `SUPABASE_SECRET_KEY`
+- `TELEGRAM_BOT_TOKEN`
+- `OPENAI_API_KEY`
+
+## 3) Quick checks
+
+```bash
+# Direct API public call without secret → 401
+curl -s -X POST https://api.YOURDOMAIN.com/public/checkout/create \
+  -H 'Content-Type: application/json' -d '{}'
+# → {"ok":false,"error":"Unauthorized"}
+
+# Landing checkout still works via site (BFF adds secret)
+# Open https://YOURDOMAIN.com/register and create an order
+```
+
+## Local CRT
+
+Put the **same** `BFF_SHARED_SECRET` in repo `.env`, `web/.env.local`, and `portal/.env.local`.

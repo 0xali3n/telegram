@@ -36,6 +36,14 @@ export function sessionSecret(): string {
   return env("SESSION_SECRET") || adminApiToken();
 }
 
+/**
+ * Shared secret between Vercel BFFs and Hostinger `/public/*` routes.
+ * Browser never sees this — only Next server → API.
+ */
+export function bffSharedSecret(): string {
+  return env("BFF_SHARED_SECRET");
+}
+
 export function echoEnabled(): boolean {
   return ["1", "true", "yes", "on"].includes(env("AUTO_ECHO", "1").toLowerCase());
 }

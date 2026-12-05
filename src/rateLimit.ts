@@ -1,6 +1,5 @@
 /**
  * Simple in-memory sliding-window rate limit (per server instance).
- * Fine for single-node / early traffic; swap for Redis/Upstash later if needed.
  */
 
 type Bucket = { times: number[] };
@@ -13,7 +12,7 @@ function prune(times: number[], windowMs: number, now: number): number[] {
 
 export function rateLimit(
   key: string,
-  opts: { limit: number; windowMs: number },
+  opts: { limit: number; windowMs: number }
 ): { ok: true } | { ok: false; retryAfterSec: number } {
   const now = Date.now();
   const bucket = store.get(key) || { times: [] };
@@ -31,13 +30,17 @@ export function rateLimit(
   return { ok: true };
 }
 
-export function clientIp(req: Request): string {
-  const xf = req.headers.get("x-forwarded-for");
+export function clientIpFromExpress(req: {
+  headers: Record<string, unknown>;
+  ip?: string;
+}): string {
+  const xf = String(req.headers["x-forwarded-for"] || "");
   if (xf) {
     const first = xf.split(",")[0]?.trim();
     if (first) return first;
   }
-  const real = req.headers.get("x-real-ip")?.trim();
+  const real = String(req.headers["x-real-ip"] || "").trim();
   if (real) return real;
+  if (req.ip) return req.ip;
   return "unknown";
 }

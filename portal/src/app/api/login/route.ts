@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { setPortalSession } from "@/lib/session";
-import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import { callPublic } from "@/lib/nodeApi";
 
 export async function POST(req: Request) {
   try {
@@ -10,29 +10,18 @@ export async function POST(req: Request) {
     if (!username || !password) {
       return NextResponse.json({ ok: false, error: "Username and password required" }, { status: 400 });
     }
-    const sb = supabaseAdmin();
-    const { data, error } = await sb
-      .from("customer_accounts")
-      .select("telegram_id,username,password")
-      .eq("username", username)
-      .maybeSingle();
-    if (error) {
+    const data = await callPublic("/public/portal/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+    if (!data.ok) {
       return NextResponse.json(
-        {
-          ok: false,
-          error: error.message.includes("customer_accounts")
-            ? "Run supabase/ESSENTIAL.sql in Supabase SQL Editor, then retry."
-            : error.message,
-        },
-        { status: 500 },
+        { ok: false, error: data.error || data.detail || "Invalid login" },
+        { status: data.status === 401 ? 401 : data.status || 500 },
       );
     }
-    // Plaintext password compare (admin can see same value in console)
-    if (!data || String(data.password || "") !== password) {
-      return NextResponse.json({ ok: false, error: "Invalid login" }, { status: 401 });
-    }
     await setPortalSession({
-      telegramId: Number(data.telegram_id),
+      telegramId: Number(data.telegramId),
       username: String(data.username),
     });
     return NextResponse.json({ ok: true, username: data.username });
