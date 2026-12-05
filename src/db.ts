@@ -99,7 +99,7 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   tip_teaser: "🔐",
   tip_button_prefix: "🔥",
   tip_button_fallback: "Open",
-  tip_ttl_hours: 48,
+  tip_ttl_hours: 4,
   tip_auto_label: true,
   feature_ephemeral: true,
   feature_ai_rewrite: false,
@@ -118,7 +118,7 @@ function toAppSettings(row: Partial<AppSettings> | null | undefined): AppSetting
       String(row?.tip_button_prefix ?? DEFAULT_APP_SETTINGS.tip_button_prefix).trim() || "🔥",
     tip_button_fallback:
       String(row?.tip_button_fallback ?? DEFAULT_APP_SETTINGS.tip_button_fallback).trim() || "Open",
-    tip_ttl_hours: Number.isFinite(ttl) && ttl > 0 ? Math.min(168, Math.floor(ttl)) : 48,
+    tip_ttl_hours: Number.isFinite(ttl) && ttl > 0 ? Math.min(168, Math.floor(ttl)) : 4,
     tip_auto_label: row?.tip_auto_label !== false,
     feature_ephemeral: row?.feature_ephemeral !== false,
     feature_ai_rewrite: Boolean(row?.feature_ai_rewrite),
@@ -1384,7 +1384,36 @@ export async function getTipRow(
   return data as ChannelTipRow;
 }
 
-/** Drop expired tips (called from slow sync). */
+/** Expired tip keys only — indexed on expires_at, no tip body loaded. */
+export async function listExpiredTips(limit = 40): Promise<
+  Array<{ chat_id: number; message_id: number }>
+> {
+  const { data, error } = await getClient()
+    .from("channel_tips")
+    .select("chat_id,message_id")
+    .lt("expires_at", nowIso())
+    .order("expires_at", { ascending: true })
+    .limit(Math.min(200, Math.max(1, limit)));
+  if (error) throw error;
+  return (data || []).map((r) => ({
+    chat_id: Number(r.chat_id),
+    message_id: Number(r.message_id),
+  }));
+}
+
+export async function deleteTipRow(chatId: number, messageId: number): Promise<void> {
+  const { error } = await getClient()
+    .from("channel_tips")
+    .delete()
+    .eq("chat_id", chatId)
+    .eq("message_id", messageId);
+  if (error) throw error;
+}
+
+/**
+ * DB-only prune (no Telegram). Prefer sweepExpiredChannelTips in the poller.
+ * Kept for scripts / fallback.
+ */
 export async function pruneExpiredTips(): Promise<number> {
   const { data, error } = await getClient()
     .from("channel_tips")

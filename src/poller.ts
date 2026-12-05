@@ -11,12 +11,18 @@ import {
 } from "./runtime.js";
 import {
   buildTipTeaserHtml,
+  forgetTip,
   storeTip,
   tipRevealKeyboard,
 } from "./tipReveal.js";
 import * as tg from "./tg.js";
 
 export { getBotId, getBotSnapshot, getBotUsername };
+
+/** Tip channel-message delete cadence — light indexed batch, not every update. */
+export const TIP_SWEEP_MS = 30 * 60 * 1000;
+const TIP_SWEEP_BATCH = 40;
+const TIP_SWEEP_MAX_BATCHES = 3;
 
 export const pollStatus: Record<string, unknown> = {
   running: false,
@@ -32,9 +38,12 @@ export const pollStatus: Record<string, unknown> = {
   left_unauthorized: 0,
   audience_joins: 0,
   audience_leaves: 0,
+  tips_swept: 0,
+  last_tip_sweep: null,
 };
 
 let pollAbort: AbortController | null = null;
+let tipSweepTimer: ReturnType<typeof setInterval> | null = null;
 
 /**
  * Every channel post → public button teaser only; full admin text + photo
@@ -99,17 +108,51 @@ export async function runSlowSync(force = false) {
     pollStatus.last_error = `expiry sweep: ${err?.message || err}`;
   }
   try {
-    const pruned = await db.pruneExpiredTips();
-    if (pruned) pollStatus.tips_pruned = Number(pollStatus.tips_pruned || 0) + pruned;
-  } catch (err: any) {
-    console.warn("tip prune failed", err?.message || err);
-  }
-  try {
     verifiedCache = null;
     await verifiedChannelIds();
   } catch (err: any) {
     pollStatus.last_error = `verified refresh: ${err?.message || err}`;
   }
+}
+
+/**
+ * Every ~30m: delete expired channel teasers + tip rows.
+ * Batched (40 × 3 max per tick) so many channels stay cheap.
+ */
+export async function sweepExpiredChannelTips(token?: string) {
+  const tok = token || botToken();
+  let swept = 0;
+  let errors = 0;
+  for (let b = 0; b < TIP_SWEEP_MAX_BATCHES; b++) {
+    let rows: Array<{ chat_id: number; message_id: number }> = [];
+    try {
+      rows = await db.listExpiredTips(TIP_SWEEP_BATCH);
+    } catch (err: any) {
+      console.warn("tip sweep list failed", err?.message || err);
+      break;
+    }
+    if (!rows.length) break;
+    for (const row of rows) {
+      try {
+        await tg.deleteMessage(tok, row.chat_id, row.message_id);
+      } catch {
+        /* already deleted / no rights — still drop store */
+      }
+      try {
+        await db.deleteTipRow(row.chat_id, row.message_id);
+        await forgetTip(row.chat_id, row.message_id);
+        swept += 1;
+      } catch (err: any) {
+        errors += 1;
+        console.warn("tip sweep row failed", err?.message || err);
+      }
+    }
+    if (rows.length < TIP_SWEEP_BATCH) break;
+  }
+  pollStatus.last_tip_sweep = new Date().toISOString();
+  if (swept) pollStatus.tips_swept = Number(pollStatus.tips_swept || 0) + swept;
+  if (errors) pollStatus.tip_sweep_errors = Number(pollStatus.tip_sweep_errors || 0) + errors;
+  return { swept, errors };
 }
 
 function startSlowSyncLoop() {
@@ -123,6 +166,27 @@ function startSlowSyncLoop() {
 function stopSlowSyncLoop() {
   if (slowSyncTimer) clearInterval(slowSyncTimer);
   slowSyncTimer = null;
+}
+
+function startTipSweepLoop() {
+  if (tipSweepTimer) return;
+  // First pass shortly after boot, then every 30 minutes
+  setTimeout(() => {
+    void sweepExpiredChannelTips().catch((e) =>
+      console.warn("tip sweep", e?.message || e)
+    );
+  }, 45_000).unref?.();
+  tipSweepTimer = setInterval(() => {
+    void sweepExpiredChannelTips().catch((e) =>
+      console.warn("tip sweep", e?.message || e)
+    );
+  }, TIP_SWEEP_MS);
+  tipSweepTimer.unref?.();
+}
+
+function stopTipSweepLoop() {
+  if (tipSweepTimer) clearInterval(tipSweepTimer);
+  tipSweepTimer = null;
 }
 
 async function publishClean(
@@ -270,11 +334,6 @@ async function bootBot() {
     /* optional */
   }
   try {
-    await db.pruneExpiredTips();
-  } catch {
-    /* optional until channel_tips granted */
-  }
-  try {
     verifiedCache = null;
     await verifiedChannelIds();
   } catch {
@@ -377,6 +436,7 @@ export async function startTelegram() {
   const mode = telegramMode();
   pollStatus.mode = mode;
   startSlowSyncLoop();
+  startTipSweepLoop();
   if (mode === "webhook") {
     await webhookBoot();
     return;
@@ -387,6 +447,7 @@ export async function startTelegram() {
 
 export function stopTelegram() {
   stopSlowSyncLoop();
+  stopTipSweepLoop();
   pollAbort?.abort();
   pollAbort = null;
   pollStatus.running = false;

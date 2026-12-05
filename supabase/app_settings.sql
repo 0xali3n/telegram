@@ -6,7 +6,7 @@ create table if not exists app_settings (
   tip_teaser text not null default '🔐',
   tip_button_prefix text not null default '🔥',
   tip_button_fallback text not null default 'Open',
-  tip_ttl_hours integer not null default 48,
+  tip_ttl_hours integer not null default 4,
   tip_auto_label boolean not null default true,
   feature_ephemeral boolean not null default true,
   feature_ai_rewrite boolean not null default false,

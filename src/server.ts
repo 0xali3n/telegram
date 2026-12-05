@@ -276,10 +276,11 @@ export function createApp() {
 
   app.get("/admin/overview", requireAdminMw, async (_req, res, next) => {
     try {
-      const [overview, pending_payments, pending_orders] = await Promise.all([
+      const [overview, pending_payments, pending_orders, settings] = await Promise.all([
         db.adminOverviewStats(),
         db.listPendingPayments(),
         db.listSubmittedWebOrders().catch(() => []),
+        db.getAppSettings(true).catch(() => null),
       ]);
       const audience = await buildAudienceCoverage(overview.channels).catch((err: any) => ({
         ok: false,
@@ -297,6 +298,9 @@ export function createApp() {
         ok: true,
         bot: { id: snap.id, username: snap.username, name: snap.name },
         poller: pollStatus,
+        settings: settings
+          ? { tip_ttl_hours: settings.tip_ttl_hours }
+          : { tip_ttl_hours: 4 },
         portal_base_url: portalBaseUrl(),
         ai: {
           enabled: Boolean(pollStatus.ai_enabled),

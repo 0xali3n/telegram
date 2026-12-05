@@ -103,6 +103,16 @@ export async function storeTip(
   }
 }
 
+/** Drop one tip from RAM/disk after channel message delete. */
+export async function forgetTip(chatId: number, messageId: number): Promise<void> {
+  if (!mem) mem = await pruneLocal(readDisk());
+  const k = key(chatId, messageId);
+  if (mem[k]) {
+    delete mem[k];
+    writeDisk(mem);
+  }
+}
+
 export async function getTip(chatId: number, messageId: number): Promise<TipPayload | null> {
   const cached = await memGet(chatId, messageId);
   if (cached) return cached;
