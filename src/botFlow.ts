@@ -255,6 +255,40 @@ async function showWebsiteHome(
   firstName?: string | null
 ): Promise<void> {
   const name = String(firstName || "").trim().split(/\s+/)[0] || "there";
+  const portal = portalBaseUrl();
+  let username = "";
+  let password = "";
+  try {
+    const acc = await db.getCustomerAccount(telegramId);
+    username = String(acc?.username || "").trim();
+    password = String(acc?.password || "");
+  } catch {
+    /* ignore */
+  }
+
+  if (username && password) {
+    const lines = [
+      `Hi ${name} 👋`,
+      "",
+      `🛡 <b>${brand.BRAND_NAME}</b>`,
+      brand.RULE,
+      `Your portal login:`,
+      ``,
+      `Username · <code>${username}</code>`,
+      `Password · <code>${password}</code>`,
+      `Portal · <code>${portal}</code>`,
+      "",
+      `Use the portal to add channels & manage your plan.`,
+    ];
+    await present(
+      token,
+      telegramId,
+      lines.join("\n"),
+      approvedPortalKb({ username, password, portalUrl: portal })
+    );
+    return;
+  }
+
   const text = [
     `Hi ${name} 👋`,
     "",
@@ -264,12 +298,12 @@ async function showWebsiteHome(
     `This chat is for protection alerts and your portal login after approval.`,
     "",
     `🌐 Website: <code>${webBaseUrl()}</code>`,
-    `👤 Portal: <code>${portalBaseUrl()}</code>`,
+    `👤 Portal: <code>${portal}</code>`,
   ].join("\n");
   await present(token, telegramId, text, siteKb(botUsername));
 }
 
-/** Portal “Add channel” → /start addchannel — button opens Telegram’s add-as-admin picker. */
+/** Portal “Add channel” → /start addchannel — credentials + add-as-admin picker. */
 async function showAddChannelGuide(
   token: string,
   telegramId: number,
@@ -277,7 +311,18 @@ async function showAddChannelGuide(
   firstName?: string | null
 ): Promise<void> {
   const name = String(firstName || "").trim().split(/\s+/)[0] || "there";
-  const text = [
+  const portal = portalBaseUrl();
+  let username = "";
+  let password = "";
+  try {
+    const acc = await db.getCustomerAccount(telegramId);
+    username = String(acc?.username || "").trim();
+    password = String(acc?.password || "");
+  } catch {
+    /* ignore — still show add guide */
+  }
+
+  const lines = [
     `Hi ${name},`,
     "",
     `➕ <b>Add me to your channel</b>`,
@@ -287,16 +332,34 @@ async function showAddChannelGuide(
     `3. Leave admin rights ON → Add`,
     "",
     `I’ll detect it automatically — then confirm in the portal.`,
-  ].join("\n");
-  await present(
-    token,
-    telegramId,
-    text,
-    kb([
-      [{ text: "➕ Add bot to channel", url: addUrl(botUsername) }],
-      [{ text: "Open portal", url: portalBaseUrl() }],
-    ])
-  );
+  ];
+
+  if (username && password) {
+    lines.push(
+      "",
+      brand.RULE,
+      `Your portal login (keep this):`,
+      ``,
+      `Username · <code>${username}</code>`,
+      `Password · <code>${password}</code>`,
+      `Portal · <code>${portal}</code>`
+    );
+  } else {
+    lines.push("", `Portal · <code>${portal}</code>`);
+  }
+
+  const rows: InlineButton[][] = [[{ text: "➕ Add bot to channel", url: addUrl(botUsername) }]];
+  if (username && password) {
+    rows.push([{ text: "Open portal", url: portal }]);
+    rows.push([
+      { text: "Copy username", copy_text: { text: username } },
+      { text: "Copy password", copy_text: { text: password } },
+    ]);
+  } else {
+    rows.push([{ text: "Open portal", url: portal }]);
+  }
+
+  await present(token, telegramId, lines.join("\n"), kb(rows));
 }
 
 /** After website “I’ve paid” → deep link Start — confirm DM channel is open (no portal yet). */

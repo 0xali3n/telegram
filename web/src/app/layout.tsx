@@ -20,6 +20,13 @@ export const metadata: Metadata = {
     "Post like normal. TG Protection converts and secures Telegram sports & news channels — added protection, ban-aware, always online.",
 };
 
+export const viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover" as const,
+  themeColor: "#f5f5f2",
+};
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`${body.variable} ${display.variable} h-full`}>

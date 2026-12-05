@@ -89,6 +89,23 @@ export function PortalDashboard({ account }: { account: Account }) {
     return () => window.clearInterval(id);
   }, [detectedCount, account.active, refresh]);
 
+  // Returning from Telegram add-channel popup / in-app browser — refresh without logout
+  useEffect(() => {
+    const onShow = () => refresh();
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) refresh();
+    };
+    window.addEventListener("focus", onShow);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") onShow();
+    });
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      window.removeEventListener("focus", onShow);
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, [refresh]);
+
   async function logout() {
     await fetch("/api/logout", { method: "POST" });
     router.replace("/login");
@@ -199,7 +216,9 @@ export function PortalDashboard({ account }: { account: Account }) {
             {account.active && slotsLeft > 0 ? (
               <a
                 href={addChannelBotUrl()}
-                className="rounded-full bg-accent px-3.5 py-2 text-[13px] font-semibold text-white sm:px-4 sm:text-sm"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-11 items-center justify-center rounded-full bg-accent px-3.5 py-2.5 text-[13px] font-semibold text-white touch-manipulation sm:px-4 sm:text-sm"
               >
                 Add channel
               </a>

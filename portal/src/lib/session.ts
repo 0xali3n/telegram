@@ -31,6 +31,18 @@ function parse(token: string | undefined | null): Record<string, unknown> | null
   }
 }
 
+/** Production: SameSite=None so Telegram in-app browser / tg:// round-trips keep the session. */
+function cookieOpts() {
+  const prod = process.env.NODE_ENV === "production";
+  return {
+    httpOnly: true as const,
+    sameSite: (prod ? "none" : "lax") as "none" | "lax",
+    secure: prod,
+    path: "/",
+    maxAge: MAX_AGE,
+  };
+}
+
 export async function setPortalSession(data: { telegramId: number; username: string }) {
   const jar = await cookies();
   const token = sign({
@@ -39,13 +51,7 @@ export async function setPortalSession(data: { telegramId: number; username: str
     u: data.username,
     exp: Math.floor(Date.now() / 1000) + MAX_AGE,
   });
-  jar.set(PORTAL_COOKIE, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: MAX_AGE,
-  });
+  jar.set(PORTAL_COOKIE, token, cookieOpts());
 }
 
 export async function clearPortalSession() {

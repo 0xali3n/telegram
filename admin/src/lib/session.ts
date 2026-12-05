@@ -9,10 +9,12 @@ export function apiBaseUrl() {
 
 export async function setAdminSession(tokenFromApi: string) {
   const jar = await cookies();
+  const prod = process.env.NODE_ENV === "production";
   jar.set(ADMIN_COOKIE, tokenFromApi, {
     httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    // SameSite=None keeps session when leaving to Telegram / external and coming back
+    sameSite: prod ? "none" : "lax",
+    secure: prod,
     path: "/",
     maxAge: MAX_AGE,
   });
