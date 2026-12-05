@@ -1,22 +1,46 @@
-# Deploy Next.js admin on Vercel (GitHub)
+# Deploy Next.js apps on Vercel (from GitHub)
 
-Independent from the VPS. Only the Node API stays on Hostinger.
+Three separate Vercel projects — one folder each. Same GitHub repo, **different Root Directory** so routes never collide.
 
-## Steps
+| App | Root Directory | Suggested subdomain |
+| --- | --- | --- |
+| Landing / checkout | `web` | `www` / apex |
+| Customer portal | `portal` | `portal.` |
+| Admin | `admin` | `admin.` |
 
-1. Push this repo to GitHub (or a repo that includes `admin/`)
-2. [vercel.com](https://vercel.com) → New Project → import the repo
-3. **Root Directory:** `admin`
-4. Framework: Next.js (auto)
-5. Environment variable:
-   - `API_BASE_URL` = `https://api.yourdomain.com`  
-     (local default is `http://127.0.0.1:8000`)
-6. Deploy
+Bot/API stays on **Hostinger** (`api.`). Never put `TELEGRAM_BOT_TOKEN` or Supabase **secret** keys on Vercel.
 
-Open the Vercel URL → login with an `operators` username/password (seed: `admin` / `admin`).
+## GitHub
 
-## Notes
+1. Push this monorepo to GitHub.
+2. Each Vercel project → Import repo → set **Root Directory** as above.
 
-- Do **not** add Supabase secret keys or `TELEGRAM_BOT_TOKEN` to Vercel
-- Do **not** add `NEXT_PUBLIC_ADMIN_API_TOKEN`
-- CORS: Node API is called from the **Next server** (BFF), not the browser, so CORS is fine
+## Env vars (per project)
+
+### All three (server)
+
+- `API_BASE_URL` = `https://api.YOURDOMAIN.com`
+
+### Public cross-links (so nav never hits the wrong app)
+
+| Project | Vars |
+| --- | --- |
+| `web` | `NEXT_PUBLIC_PORTAL_URL=https://portal.YOURDOMAIN.com` · `NEXT_PUBLIC_ADMIN_URL` optional |
+| `portal` | `NEXT_PUBLIC_LANDING_URL=https://YOURDOMAIN.com` · `NEXT_PUBLIC_PORTAL_URL=https://portal.YOURDOMAIN.com` |
+| `admin` | `NEXT_PUBLIC_LANDING_URL=https://YOURDOMAIN.com` · `NEXT_PUBLIC_PORTAL_URL=https://portal.YOURDOMAIN.com` · `NEXT_PUBLIC_ADMIN_URL=https://admin.YOURDOMAIN.com` |
+
+Portal/web may also need `SUPABASE_URL` + **service** key only if those routes use Supabase server-side (never `NEXT_PUBLIC_` for secrets).
+
+## Custom domains in Vercel
+
+- Apex + `www` → project **web**
+- `portal.YOURDOMAIN.com` → project **portal**
+- `admin.YOURDOMAIN.com` → project **admin**
+
+DNS: add records Vercel shows (usually CNAME to `cname.vercel-dns.com`).
+
+## Do not
+
+- Deploy the repo root as one Vercel app (would mix apps / break builds)
+- Put Next.js on the Hostinger VPS
+- Share one Vercel URL for admin + portal (path collisions / cookie mess)

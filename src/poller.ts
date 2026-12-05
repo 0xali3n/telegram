@@ -15,6 +15,7 @@ import {
   storeTip,
   tipRevealKeyboard,
 } from "./tipReveal.js";
+import { loadTipStickerFileIds, resolveTipStickerFileId } from "./tipStickers.js";
 import * as tg from "./tg.js";
 
 export { getBotId, getBotSnapshot, getBotUsername };
@@ -46,8 +47,8 @@ let pollAbort: AbortController | null = null;
 let tipSweepTimer: ReturnType<typeof setInterval> | null = null;
 
 /**
- * Every channel post → public button teaser only; full admin text + photo
- * go into ephemeral (exact copy, no AI rewrite). Albums still skipped.
+ * Tip-wrap text / captioned media → scenario sticker + Open.
+ * Leave voice, stickers, gifs, photo/video with no caption.
  */
 function shouldConsider(item: any, id: number, verifiedIds: Set<number>): string | true {
   if (!echoEnabled()) return "echo_disabled";
@@ -56,11 +57,18 @@ function shouldConsider(item: any, id: number, verifiedIds: Set<number>): string
     return `not_verified chat=${item.chat_id}`;
   }
   if (item.from_is_bot || item.from_id === id) return "from_bot";
-  // Albums: leave alone (multi-message)
   if (item.media_group_id) return "album";
+  if (item.is_voice || item.is_video_note) return "leave_voice";
+  if (item.is_sticker) return "leave_sticker";
+  if (item.is_animation) return "leave_gif";
+  // Photo / video with no caption → leave
+  if (item.has_photo && !item.has_caption && !item.has_text_body) return "leave_photo_only";
+  if (item.has_video && !item.has_caption && !item.has_text_body) return "leave_video_only";
+
   const text = (item.text || "").trim();
-  if (!text && !item.has_photo) return "empty";
-  if (text && echoMarker() && text.includes(echoMarker())) return "own_stamp";
+  // Need tip text (body or caption). Photo alone already left above.
+  if (!text) return "empty";
+  if (echoMarker() && text.includes(echoMarker())) return "own_stamp";
   return true;
 }
 
@@ -194,20 +202,32 @@ async function publishClean(
   item: any,
   built: { post: string; photoFileId: string | null }
 ) {
-  // Public: lock + button only (never the admin photo / full text).
+  // Public: scenario sticker + Open button (never full tip text).
   // Ephemeral: exact admin text + photo file_id after tap.
   const fullTip = built.post;
   const labelSrc = fullTip || (built.photoFileId ? "photo" : "");
   const chatId = Number(item.chat_id);
-  const teaser = await buildTipTeaserHtml(fullTip, chatId);
-  // Initial keyboard tip:view — rewritten to tip:{mid} after send
   const tipKb = await tipRevealKeyboard(labelSrc, null, chatId);
 
-  const sent = await tg.sendMessage(token, item.chat_id, teaser, {
-    parse_mode: "HTML",
-    protect_content: true,
-    reply_markup: tipKb,
-  });
+  const { scenario, fileId } = await resolveTipStickerFileId(token, fullTip);
+  pollStatus.last_tip_scenario = scenario;
+
+  let sent: any;
+  if (fileId) {
+    sent = await tg.sendSticker(token, item.chat_id, fileId, {
+      protect_content: true,
+      reply_markup: tipKb,
+    });
+  } else {
+    // Fallback if sticker set unavailable
+    const teaser = await buildTipTeaserHtml(fullTip, chatId);
+    sent = await tg.sendMessage(token, item.chat_id, teaser, {
+      parse_mode: "HTML",
+      protect_content: true,
+      reply_markup: tipKb,
+    });
+    pollStatus.last_error = "tip sticker missing — used text teaser fallback";
+  }
 
   const mid = Number(sent?.message_id || 0);
   if (mid) {
@@ -275,7 +295,7 @@ export async function handleUpdate(token: string, update: any) {
   const item = tg.normalizeUpdate(update);
   if (!item) return;
 
-  // Albums still skipped (multi-message). Photo-only now goes through ephemeral.
+  // Albums skipped (multi-message).
   if (item.chat_type === "channel" && item.media_group_id) {
     const verifiedIds = await verifiedChannelIds();
     if (verifiedIds.has(Number(item.chat_id))) {
@@ -320,6 +340,13 @@ async function bootBot() {
     pollStatus.ai_enabled = Boolean(settings.feature_ai_rewrite);
   } catch {
     pollStatus.ai_enabled = false;
+  }
+  try {
+    const stickers = await loadTipStickerFileIds(token, true);
+    pollStatus.tip_stickers = Object.keys(stickers).length;
+  } catch (err: any) {
+    pollStatus.tip_stickers = 0;
+    console.warn("tip sticker pack warm failed", err?.message || err);
   }
   pollStatus.ai_model = null;
   pollStatus.ai_reasoning = null;

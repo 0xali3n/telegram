@@ -1,5 +1,8 @@
 .env
+.env.local
+**/.env.local
 node_modules/
+**/node_modules/
 dist/
 .venv/
 venv/
@@ -11,5 +14,8 @@ posts/sent/
 data/
 *.egg-info/
 .pytest_cache/
-admin/.next/
+**/.next/
+**/tsconfig.tsbuildinfo
 admin/node_modules/
+portal/node_modules/
+web/node_modules/

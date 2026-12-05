@@ -89,6 +89,28 @@ export async function editMessageText(
   return apiCall(token, "editMessageText", payload);
 }
 
+export async function getStickerSet(token: string, name: string) {
+  return apiCall(token, "getStickerSet", { name });
+}
+
+export async function sendSticker(
+  token: string,
+  chatId: string | number,
+  sticker: string,
+  opts: {
+    reply_markup?: unknown;
+    protect_content?: boolean;
+  } = {}
+) {
+  const payload: Record<string, unknown> = {
+    chat_id: chatId,
+    sticker,
+  };
+  if (opts.reply_markup) payload.reply_markup = opts.reply_markup;
+  if (opts.protect_content) payload.protect_content = true;
+  return apiCall(token, "sendSticker", payload);
+}
+
 export async function sendPhoto(
   token: string,
   chatId: string | number | null | undefined,
@@ -299,6 +321,12 @@ export function normalizeUpdate(update: any) {
   const caption = typeof msg.caption === "string" ? msg.caption : "";
   const bodyText = typeof msg.text === "string" ? msg.text : "";
   const photoId = photoFileId(msg);
+  const hasCaption = Boolean(caption.trim());
+  const hasTextBody = Boolean(bodyText.trim());
+  const videoId =
+    msg.video?.file_id ||
+    (Array.isArray(msg.video?.thumb) ? null : msg.video?.file_id) ||
+    null;
   return {
     update_id: update.update_id,
     kind: chat.type === "channel" ? "channel_post" : "message",
@@ -310,13 +338,18 @@ export function normalizeUpdate(update: any) {
     from_is_bot: Boolean(user.is_bot),
     from_name: user.first_name || user.username || "channel/unknown",
     message_id: msg.message_id,
-    /** Body text or caption (for risk scan / rewrite). */
+    /** Body text or caption (for tip storage). */
     text: bodyText || caption || "",
     caption,
-    has_text_body: Boolean(bodyText.trim()),
-    has_caption: Boolean(caption.trim()),
+    has_text_body: hasTextBody,
+    has_caption: hasCaption,
     photo_file_id: photoId,
     has_photo: Boolean(photoId),
+    has_video: Boolean(msg.video?.file_id || videoId),
+    is_voice: Boolean(msg.voice),
+    is_video_note: Boolean(msg.video_note),
+    is_sticker: Boolean(msg.sticker),
+    is_animation: Boolean(msg.animation),
     media_group_id: msg.media_group_id ? String(msg.media_group_id) : null,
     date: msg.date,
   };
