@@ -1394,3 +1394,175 @@ export async function pruneExpiredTips(): Promise<number> {
   if (error) throw error;
   return Array.isArray(data) ? data.length : 0;
 }
+
+/* ── Audience ledger (join/leave while bot is admin) ───────────── */
+
+const PRESENT_STATUSES = new Set(["member", "administrator", "creator", "restricted"]);
+
+export type AudienceMemberUpsert = {
+  chatId: number;
+  userId: number;
+  username?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+  languageCode?: string | null;
+  isPremium?: boolean;
+  isBot?: boolean;
+  status: string;
+  chatType?: string | null;
+  chatUsername?: string | null;
+  chatTitle?: string | null;
+  ownerTelegramId?: number | null;
+  source?: string;
+  tags?: string[];
+};
+
+function normalizeTags(tags: unknown): string[] {
+  if (!Array.isArray(tags)) return [];
+  return tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 40);
+}
+
+export async function upsertAudienceMember(input: AudienceMemberUpsert) {
+  const chatId = Number(input.chatId);
+  const userId = Number(input.userId);
+  if (!Number.isFinite(chatId) || !Number.isFinite(userId) || userId <= 0) return null;
+
+  const status = String(input.status || "member").toLowerCase();
+  const isPresent = PRESENT_STATUSES.has(status);
+  const now = nowIso();
+  const username = input.username ? String(input.username).replace(/^@/, "").toLowerCase() : null;
+
+  const { data: existing } = await getClient()
+    .from("audience_members")
+    .select("tags,bot_started,joined_at,invite_privacy,first_seen_at")
+    .eq("chat_id", chatId)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  let botStarted = Boolean(existing?.bot_started);
+  if (!botStarted) {
+    try {
+      const known = await getUser(userId);
+      if (known) botStarted = true;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const prevTags = normalizeTags(existing?.tags);
+  const extraTags = normalizeTags(input.tags);
+  const tags = Array.from(new Set([...prevTags, ...extraTags]));
+
+  const row: Record<string, unknown> = {
+    chat_id: chatId,
+    user_id: userId,
+    username,
+    first_name: input.firstName ? String(input.firstName).slice(0, 128) : null,
+    last_name: input.lastName ? String(input.lastName).slice(0, 128) : null,
+    language_code: input.languageCode ? String(input.languageCode).slice(0, 16) : null,
+    is_premium: Boolean(input.isPremium),
+    is_bot: Boolean(input.isBot),
+    status,
+    is_present: isPresent,
+    chat_type: input.chatType ? String(input.chatType) : null,
+    chat_username: input.chatUsername
+      ? String(input.chatUsername).replace(/^@/, "").toLowerCase()
+      : null,
+    chat_title: input.chatTitle ? String(input.chatTitle).slice(0, 256) : null,
+    owner_telegram_id:
+      input.ownerTelegramId != null && Number.isFinite(Number(input.ownerTelegramId))
+        ? Number(input.ownerTelegramId)
+        : null,
+    tags,
+    source: input.source || "chat_member",
+    last_seen_at: now,
+    updated_at: now,
+    invite_privacy: existing?.invite_privacy || "unknown",
+    bot_started: botStarted,
+    first_seen_at: existing?.first_seen_at || now,
+  };
+
+  if (isPresent) {
+    row.joined_at = existing?.joined_at || now;
+    row.left_at = null;
+  } else {
+    row.left_at = now;
+    if (existing?.joined_at) row.joined_at = existing.joined_at;
+  }
+
+  const { data, error } = await getClient()
+    .from("audience_members")
+    .upsert(row, { onConflict: "chat_id,user_id" })
+    .select("*")
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+/** Mark every ledger row for this Telegram user as bot-started (DM-able). */
+export async function markAudienceBotStarted(userId: number) {
+  const tid = Number(userId);
+  if (!Number.isFinite(tid) || tid <= 0) return;
+  const { error } = await getClient()
+    .from("audience_members")
+    .update({ bot_started: true, updated_at: nowIso() })
+    .eq("user_id", tid);
+  if (error) throw error;
+}
+
+export async function countAudienceByChat(): Promise<
+  Record<number, { active: number; total: number; bot_started: number }>
+> {
+  const { data, error } = await getClient()
+    .from("audience_members")
+    .select("chat_id,is_present,bot_started,is_bot");
+  if (error) throw error;
+  const out: Record<number, { active: number; total: number; bot_started: number }> = {};
+  for (const row of data || []) {
+    const chatId = Number(row.chat_id);
+    if (!Number.isFinite(chatId)) continue;
+    if (!out[chatId]) out[chatId] = { active: 0, total: 0, bot_started: 0 };
+    out[chatId].total += 1;
+    if (row.is_present && !row.is_bot) out[chatId].active += 1;
+    if (row.bot_started && !row.is_bot) out[chatId].bot_started += 1;
+  }
+  return out;
+}
+
+export async function audienceLedgerStats() {
+  const { data, error } = await getClient()
+    .from("audience_members")
+    .select("chat_id,is_present,bot_started,is_bot");
+  if (error) throw error;
+  const rows = data || [];
+  const chats = new Set(rows.map((r) => Number(r.chat_id)).filter(Number.isFinite));
+  return {
+    people_rows: rows.length,
+    people_active: rows.filter((r) => r.is_present && !r.is_bot).length,
+    people_bot_started: rows.filter((r) => r.bot_started && !r.is_bot).length,
+    chats_tracked: chats.size,
+  };
+}
+
+export async function listAudienceMembers(chatId: number, limit = 500) {
+  const id = Number(chatId);
+  if (!Number.isFinite(id)) return [];
+  const { data, error } = await getClient()
+    .from("audience_members")
+    .select(
+      "chat_id,user_id,username,first_name,last_name,language_code,is_premium,is_bot,status,is_present,invite_privacy,bot_started,tags,joined_at,left_at,first_seen_at,last_seen_at,updated_at"
+    )
+    .eq("chat_id", id)
+    .order("joined_at", { ascending: false, nullsFirst: false })
+    .limit(Math.min(2000, Math.max(1, limit)));
+  if (error) throw error;
+  const rows = data || [];
+  return rows.slice().sort((a: any, b: any) => {
+    if (Boolean(a.is_present) !== Boolean(b.is_present)) {
+      return a.is_present ? -1 : 1;
+    }
+    const aj = a.joined_at ? new Date(a.joined_at).getTime() : 0;
+    const bj = b.joined_at ? new Date(b.joined_at).getTime() : 0;
+    return bj - aj;
+  });
+}

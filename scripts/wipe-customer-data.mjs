@@ -30,12 +30,27 @@ async function countOf(table) {
 async function main() {
   // child tables first, then users
   await clear("channel_tips", "chat_id");
+  try {
+    await clear("audience_members", "user_id");
+  } catch (e) {
+    console.warn("audience_members skip:", e.message || e);
+  }
   await clear("customer_accounts", "telegram_id");
   await clear("web_orders", "public_id");
   await clear("users", "telegram_id");
 
-  for (const t of ["channel_tips", "customer_accounts", "web_orders", "users"]) {
-    console.log(`left ${t}:`, await countOf(t));
+  for (const t of [
+    "channel_tips",
+    "audience_members",
+    "customer_accounts",
+    "web_orders",
+    "users",
+  ]) {
+    try {
+      console.log(`left ${t}:`, await countOf(t));
+    } catch (e) {
+      console.warn(`left ${t}: n/a`, e.message || e);
+    }
   }
   console.log("kept operators:", await countOf("operators"));
   console.log("kept payment_settings:", await countOf("payment_settings"));

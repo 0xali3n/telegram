@@ -46,10 +46,12 @@ export function AppShell({
       </header>
       <main className="mx-auto max-w-5xl px-4 py-6 sm:px-5 sm:py-8">
         <div className="mb-5 sm:mb-8">
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-[1.75rem]">
             {title}
           </h1>
-          {subtitle ? <p className="mt-1 text-[13px] text-ink-soft sm:text-sm">{subtitle}</p> : null}
+          {subtitle ? (
+            <p className="mt-1 max-w-xl text-[13px] text-ink-faint sm:text-sm">{subtitle}</p>
+          ) : null}
         </div>
         {children}
       </main>

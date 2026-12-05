@@ -25,7 +25,7 @@ export default async function AdminPage() {
   }
 
   return (
-    <AppShell title="Admin" subtitle="Approve payments, unlock portals, manage every customer.">
+    <AppShell title="Dashboard" subtitle="Payments, customers, channels, and people in the database.">
       {error ? (
         <p className="mb-6 rounded-xl border border-danger-soft bg-danger-soft px-4 py-3 text-sm text-danger">
           {error}

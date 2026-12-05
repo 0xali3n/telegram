@@ -30,6 +30,8 @@ export const pollStatus: Record<string, unknown> = {
   echo_enabled: true,
   allowed_joins: 0,
   left_unauthorized: 0,
+  audience_joins: 0,
+  audience_leaves: 0,
 };
 
 let pollAbort: AbortController | null = null;
@@ -186,6 +188,16 @@ export async function handleUpdate(token: string, update: any) {
     } else if (result?.action === "left_unauthorized") {
       pollStatus.left_unauthorized = Number(pollStatus.left_unauthorized || 0) + 1;
       if (result.leave_error) pollStatus.last_error = `leave failed: ${result.leave_error}`;
+    }
+    return;
+  }
+
+  if (update.chat_member) {
+    const result = await botFlow.handleChatMember(token, update, id);
+    if (result?.action === "joined") {
+      pollStatus.audience_joins = Number(pollStatus.audience_joins || 0) + 1;
+    } else if (result?.action === "left") {
+      pollStatus.audience_leaves = Number(pollStatus.audience_leaves || 0) + 1;
     }
     return;
   }

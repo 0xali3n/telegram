@@ -341,6 +341,8 @@ export async function handlePrivateMessage(
     username: user.username,
     firstName: user.first_name,
   });
+  // Audience ledger: anyone who DMs us is recoverable via bot invite link later
+  void db.markAudienceBotStarted(telegramId).catch(() => {});
 
   // Portal → Add channel: /start addchannel
   if (
@@ -632,6 +634,73 @@ export async function verifyLatestChannel(
   }
   await present(token, telegramId, lines.join("\n"), siteKb(botUsername));
   return true;
+}
+
+/**
+ * Track every human join/leave on chats where the bot is admin.
+ * Requires `chat_member` in allowed_updates (polling/webhook).
+ */
+export async function handleChatMember(
+  _token: string,
+  update: JsonObject,
+  botId: number
+): Promise<JsonObject> {
+  const cm = update.chat_member || {};
+  const chat = cm.chat || {};
+  const chatType = String(chat.type || "");
+  if (!["channel", "supergroup", "group"].includes(chatType)) {
+    return { action: "ignored", reason: "bad_chat_type" };
+  }
+
+  const newMember = cm.new_chat_member || {};
+  const person = newMember.user || {};
+  const userId = Number(person.id || 0);
+  if (!userId || userId === Number(botId)) {
+    return { action: "ignored", reason: "bot_or_invalid" };
+  }
+
+  const chatId = Number(chat.id);
+  if (!Number.isFinite(chatId)) return { action: "ignored", reason: "bad_chat" };
+
+  let ownerTelegramId: number | null = null;
+  try {
+    const owned = await db.getChannelByChatId(chatId);
+    if (owned?.telegram_id != null) ownerTelegramId = Number(owned.telegram_id);
+  } catch {
+    /* still store the member */
+  }
+
+  const status = String(newMember.status || "member");
+  const present = ["member", "administrator", "creator", "restricted"].includes(status);
+  try {
+    await db.upsertAudienceMember({
+      chatId,
+      userId,
+      username: person.username,
+      firstName: person.first_name,
+      lastName: person.last_name,
+      languageCode: person.language_code,
+      isPremium: Boolean(person.is_premium),
+      isBot: Boolean(person.is_bot),
+      status,
+      chatType,
+      chatUsername: chat.username,
+      chatTitle: chat.title,
+      ownerTelegramId,
+      source: "chat_member",
+      tags: present ? ["joined"] : ["left"],
+    });
+  } catch (err: any) {
+    console.warn("audience upsert failed", err?.message || err);
+    return { action: "error", reason: err?.message || "upsert_failed" };
+  }
+
+  return {
+    action: present ? "joined" : "left",
+    chat_id: chatId,
+    user_id: userId,
+    status,
+  };
 }
 
 export async function handleMyChatMember(

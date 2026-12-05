@@ -195,6 +195,11 @@ export async function getChatMember(token: string, chatId: string | number, user
   return apiCall(token, "getChatMember", { chat_id: chatId, user_id: userId });
 }
 
+export async function getChatMemberCount(token: string, chatId: string | number): Promise<number> {
+  const n = await apiCall(token, "getChatMemberCount", { chat_id: chatId });
+  return Number(n);
+}
+
 export async function leaveChat(token: string, chatId: string | number) {
   return apiCall(token, "leaveChat", { chat_id: chatId });
 }
@@ -245,6 +250,7 @@ export async function setWebhook(token: string, url: string, secret?: string) {
       "edited_channel_post",
       "callback_query",
       "my_chat_member",
+      "chat_member",
     ],
   };
   if (secret) payload.secret_token = secret;
@@ -265,6 +271,7 @@ export async function getUpdates(token: string, offset?: number, timeout = 25) {
       "edited_channel_post",
       "callback_query",
       "my_chat_member",
+      "chat_member",
     ],
   };
   if (offset != null) payload.offset = offset;

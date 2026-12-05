@@ -44,10 +44,45 @@ create table if not exists public.app_settings (
 insert into public.app_settings (id) values (1) on conflict (id) do nothing;
 grant select, insert, update, delete on table public.app_settings to service_role;
 
--- 4) Drop unused / unused-by-product tables if they exist (optional clutter)
+-- 4) Audience ledger (joins/leaves while bot is admin)
+create table if not exists public.audience_members (
+  chat_id bigint not null,
+  user_id bigint not null,
+  username text,
+  first_name text,
+  last_name text,
+  language_code text,
+  is_premium boolean not null default false,
+  is_bot boolean not null default false,
+  status text not null default 'member',
+  is_present boolean not null default true,
+  chat_type text,
+  chat_username text,
+  chat_title text,
+  owner_telegram_id bigint,
+  invite_privacy text not null default 'unknown',
+  bot_started boolean not null default false,
+  tags jsonb not null default '[]'::jsonb,
+  source text not null default 'chat_member',
+  first_seen_at timestamptz not null default now(),
+  last_seen_at timestamptz not null default now(),
+  joined_at timestamptz,
+  left_at timestamptz,
+  updated_at timestamptz not null default now(),
+  primary key (chat_id, user_id)
+);
+create index if not exists audience_members_user_id_idx on public.audience_members (user_id);
+create index if not exists audience_members_chat_present_idx
+  on public.audience_members (chat_id) where is_present = true;
+create index if not exists audience_members_owner_idx on public.audience_members (owner_telegram_id);
+create index if not exists audience_members_bot_started_idx
+  on public.audience_members (user_id) where bot_started = true;
+grant select, insert, update, delete on table public.audience_members to service_role;
+
+-- 5) Drop unused / unused-by-product tables if they exist (optional clutter)
 drop table if exists public.bot_runtime;
 drop table if exists public.channel_profiles;
 
 -- Done. Expected tables:
 -- users | operators | payment_settings | web_orders
--- customer_accounts | channel_tips | app_settings
+-- customer_accounts | channel_tips | app_settings | audience_members

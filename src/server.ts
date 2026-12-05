@@ -49,6 +49,70 @@ function parseChannelUsername(input: unknown): string | null {
   return username;
 }
 
+/** Per-channel: Telegram live count vs rows we stored from join events. */
+async function buildAudienceCoverage(channels: any[]) {
+  let dbCounts: Record<number, { active: number; total: number; bot_started: number }> = {};
+  let ledger = {
+    people_rows: 0,
+    people_active: 0,
+    people_bot_started: 0,
+    chats_tracked: 0,
+  };
+  try {
+    [dbCounts, ledger] = await Promise.all([
+      db.countAudienceByChat(),
+      db.audienceLedgerStats(),
+    ]);
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || "audience_members missing — run supabase/audience_members.sql",
+      ledger,
+      channels: [],
+    };
+  }
+
+  const verified = channels.filter(
+    (c) => c.status === "verified" && c.chat_id != null && !c.paused
+  );
+  const token = botToken();
+  const withCounts = await Promise.all(
+    verified.map(async (c) => {
+      const chatId = Number(c.chat_id);
+      const stored = dbCounts[chatId] || { active: 0, total: 0, bot_started: 0 };
+      let telegramCount: number | null = null;
+      let telegramError: string | null = null;
+      try {
+        telegramCount = await tg.getChatMemberCount(token, chatId);
+      } catch (e: any) {
+        telegramError = String(e?.message || e);
+      }
+      const coverage =
+        telegramCount && telegramCount > 0
+          ? Math.min(100, Math.round((stored.active / telegramCount) * 100))
+          : stored.active > 0
+            ? 100
+            : 0;
+      return {
+        chat_id: chatId,
+        title: c.title || c.username || String(chatId),
+        username: c.username || null,
+        owner_telegram_id: c.telegram_id ?? null,
+        owner_username: c.owner_username || null,
+        plan_status: c.plan_status || null,
+        telegram_count: telegramCount,
+        telegram_error: telegramError,
+        db_active: stored.active,
+        db_total_seen: stored.total,
+        db_bot_started: stored.bot_started,
+        coverage_pct: coverage,
+      };
+    })
+  );
+
+  return { ok: true, error: null as string | null, ledger, channels: withCounts };
+}
+
 async function resolvePostChannel(channel?: string | number | null) {
   if (channel != null && String(channel).trim()) return channel;
   const verified = await db.listVerifiedChannelIds();
@@ -217,6 +281,17 @@ export function createApp() {
         db.listPendingPayments(),
         db.listSubmittedWebOrders().catch(() => []),
       ]);
+      const audience = await buildAudienceCoverage(overview.channels).catch((err: any) => ({
+        ok: false,
+        error: err?.message || "audience failed",
+        ledger: {
+          people_rows: 0,
+          people_active: 0,
+          people_bot_started: 0,
+          chats_tracked: 0,
+        },
+        channels: [],
+      }));
       const snap = getBotSnapshot();
       res.json({
         ok: true,
@@ -239,11 +314,106 @@ export function createApp() {
         stats: {
           ...overview.stats,
           pending_orders: pending_orders.length,
+          audience_active: audience.ledger.people_active,
+          audience_rows: audience.ledger.people_rows,
         },
         users: overview.users,
         channels: overview.channels,
+        audience,
         pending_payments,
         pending_orders,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/admin/audience", requireAdminMw, async (_req, res, next) => {
+    try {
+      const channels = await db.listAllChannels();
+      const audience = await buildAudienceCoverage(channels);
+      res.json({ ok: true, ...audience });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/admin/audience/:chatId", requireAdminMw, async (req, res, next) => {
+    try {
+      const chatId = Number(req.params.chatId);
+      if (!Number.isFinite(chatId)) {
+        res.status(400).json({ detail: "Invalid chat id" });
+        return;
+      }
+      const channel = await db.getChannelByChatId(chatId);
+      let members: any[] = [];
+      try {
+        members = await db.listAudienceMembers(chatId);
+      } catch (err: any) {
+        res.status(503).json({
+          detail: err?.message || "audience_members missing — run supabase/audience_members.sql",
+        });
+        return;
+      }
+      let telegram_count: number | null = null;
+      let telegram_error: string | null = null;
+      try {
+        telegram_count = await tg.getChatMemberCount(botToken(), chatId);
+      } catch (e: any) {
+        telegram_error = String(e?.message || e);
+      }
+      const humans = members.filter((m) => !m.is_bot);
+      const present = humans.filter((m) => m.is_present);
+      const left = humans.filter((m) => !m.is_present);
+      const bot_started = humans.filter((m) => m.bot_started).length;
+      const recent_joins = present
+        .filter((m) => m.joined_at)
+        .slice()
+        .sort(
+          (a, b) =>
+            new Date(b.joined_at).getTime() - new Date(a.joined_at).getTime()
+        )
+        .slice(0, 50);
+      res.json({
+        ok: true,
+        chat_id: chatId,
+        channel: channel
+          ? {
+              chat_id: chatId,
+              title: channel.title || null,
+              username: channel.username || null,
+              status: channel.status || null,
+              owner_telegram_id: channel.telegram_id ?? null,
+              owner_username: channel.owner_username || null,
+              plan_status: channel.plan_status || null,
+              selected_plan: channel.selected_plan || null,
+            }
+          : {
+              chat_id: chatId,
+              title: members[0]?.chat_title || null,
+              username: members[0]?.chat_username || null,
+              status: null,
+              owner_telegram_id: members[0]?.owner_telegram_id ?? null,
+              owner_username: null,
+              plan_status: null,
+              selected_plan: null,
+            },
+        stats: {
+          telegram_count,
+          telegram_error,
+          stored_present: present.length,
+          stored_left: left.length,
+          stored_total: humans.length,
+          bot_started,
+          coverage_pct:
+            telegram_count && telegram_count > 0
+              ? Math.min(100, Math.round((present.length / telegram_count) * 100))
+              : present.length > 0
+                ? 100
+                : 0,
+        },
+        recent_joins,
+        members: humans,
       });
     } catch (err) {
       next(err);
