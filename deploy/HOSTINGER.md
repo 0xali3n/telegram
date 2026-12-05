@@ -1,133 +1,192 @@
-# Hostinger VPS — Node API only
+# Hostinger VPS — first-time setup (`api.chinmay.life`)
 
-No Docker. No Next.js on the VPS.  
-Admin UI goes to **Vercel** (GitHub). This server only runs the Node API + bot.
+Node API + Telegram bot only. **No** Next.js on the VPS.  
+Frontends stay on Vercel (`*.vercel.app` for CRT).
 
-## What you need
+Prereqs: DNS **A** `api` → this VPS IP already set.
 
-- Hostinger VPS (Ubuntu 22.04/24.04, root)
-- Domain A record for API — **CRT:** `api.chinmay.life` → VPS IP (see `CRT-chinmay-life.md`)
-- Repo + `.env` secrets on the server
-- Node.js 20+ (`node -v`)
+SSH in as root (or sudo user), then run top → bottom.
 
-## 1. Packages
+---
+
+## 0) System update + packages
 
 ```bash
-sudo apt update
-sudo apt install -y nginx certbot python3-certbot-nginx git curl
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y nginx certbot python3-certbot-nginx git curl ufw
+
+# Node.js 22
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt install -y nodejs
+node -v    # v22.x
+npm -v
 ```
 
-## 2. App
+Firewall (SSH + HTTP/HTTPS only):
+
+```bash
+sudo ufw allow OpenSSH
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw --force enable
+sudo ufw status
+```
+
+---
+
+## 1) App directory + GitHub clone
 
 ```bash
 sudo mkdir -p /opt/ind-protection
-sudo chown $USER:$USER /opt/ind-protection
+sudo chown "$USER":"$USER" /opt/ind-protection
 cd /opt/ind-protection
-git clone YOUR_REPO_URL .
-# or scp/rsync the project (you can omit uploading admin/ if you want)
-
+git clone https://github.com/0xali3n/telegram.git .
 npm install
+```
+
+If the folder already has files: `git pull origin main && npm install`
+
+---
+
+## 2) `.env` (Hostinger secrets live here only)
+
+```bash
+cd /opt/ind-protection
 cp .env.example .env
 nano .env
 ```
 
-Required `.env`:
+Minimum for CRT (paste real values):
 
-```
-TELEGRAM_BOT_TOKEN=...
-SUPABASE_URL=...
-SUPABASE_SECRET_KEY=...
-ADMIN_API_TOKEN=...
+```env
+TELEGRAM_BOT_TOKEN=...your_bot_token...
 TELEGRAM_MODE=polling
-# After SSL:
-# TELEGRAM_MODE=webhook
-# WEBHOOK_URL=https://api.yourdomain.com/telegram/webhook
-# WEBHOOK_SECRET=long-random
+PORT=8000
+
+SUPABASE_URL=https://xxxx.supabase.co
+SUPABASE_SECRET_KEY=...
+
+ADMIN_API_TOKEN=...long_random...
+SESSION_SECRET=...long_random...
+BFF_SHARED_SECRET=...same_hex_as_local_or_openssl_rand_hex_32...
+
+AUTO_ECHO=1
+ECHO_SUFFIX=\n\n🛡 Ind Protection
+ECHO_MARKER=🛡 Ind Protection
+
+# Fill after Vercel exists:
+# WEB_BASE_URL=https://YOUR-web.vercel.app
+# PORTAL_BASE_URL=https://YOUR-portal.vercel.app
 ```
 
-## 3. systemd (always-on)
+Generate secrets on the VPS if needed:
 
 ```bash
-sudo cp deploy/ind-protection.service /etc/systemd/system/
-# If app user is not www-data, edit User=/Group= in the unit first
+openssl rand -hex 32   # → BFF_SHARED_SECRET (copy to Vercel web+portal later)
+openssl rand -hex 32   # → ADMIN_API_TOKEN
+openssl rand -hex 32   # → SESSION_SECRET
+```
+
+Save: `Ctrl+O` Enter · exit: `Ctrl+X`
+
+---
+
+## 3) Ownership for systemd (`www-data`)
+
+```bash
+sudo chown -R www-data:www-data /opt/ind-protection
+sudo chmod 640 /opt/ind-protection/.env
+```
+
+---
+
+## 4) systemd (always-on)
+
+```bash
+sudo cp /opt/ind-protection/deploy/ind-protection.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now ind-protection
 sudo systemctl status ind-protection
-curl http://127.0.0.1:8000/health
 ```
 
-Logs: `journalctl -u ind-protection -f`
-
-## 4. Nginx + SSL (API domain only)
+Local health (must work before nginx):
 
 ```bash
-sudo cp deploy/nginx.conf.example /etc/nginx/sites-available/ind-protection
-sudo nano /etc/nginx/sites-available/ind-protection   # CRT: api.chinmay.life
+curl -s http://127.0.0.1:8000/health
+```
+
+Logs:
+
+```bash
+sudo journalctl -u ind-protection -f
+```
+
+Restart after any `.env` edit:
+
+```bash
+sudo systemctl restart ind-protection
+```
+
+---
+
+## 5) Nginx → `api.chinmay.life`
+
+```bash
+sudo cp /opt/ind-protection/deploy/nginx.conf.example /etc/nginx/sites-available/ind-protection
+# Confirm server_name is api.chinmay.life
+sudo nano /etc/nginx/sites-available/ind-protection
+
 sudo ln -sf /etc/nginx/sites-available/ind-protection /etc/nginx/sites-enabled/
-sudo nginx -t && sudo systemctl reload nginx
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+---
+
+## 6) SSL (Let’s Encrypt)
+
+```bash
 sudo certbot --nginx -d api.chinmay.life
 ```
 
-Also set on the VPS `.env`:
-
-```
-BFF_SHARED_SECRET=...   # openssl rand -hex 32 — same on Vercel web+portal
-ADMIN_API_TOKEN=...
-# After Vercel deploy, set to real *.vercel.app URLs:
-WEB_BASE_URL=https://YOUR-web.vercel.app
-PORTAL_BASE_URL=https://YOUR-portal.vercel.app
-```
-
-Keep `TELEGRAM_MODE=polling` for CRT; webhook optional later.
-
-## 5. Point Vercel apps at this API
-
-All three Vercel projects:
-
-```
-API_BASE_URL=https://api.chinmay.life
-```
-
-(See `CRT-chinmay-life.md` for full env tables.)
-
-Sign in with an `operators` username/password (seed: `admin` / `admin`).
-
-## 6. Before cutover checklist
-
-On your laptop (with `.env` filled):
+Follow prompts (email + agree). Then:
 
 ```bash
-npx tsx scripts/verify-deploy-ready.ts
+curl -s https://api.chinmay.life/health
+curl -s -X POST https://api.chinmay.life/public/checkout/create \
+  -H 'Content-Type: application/json' -d '{}'
+# expect: {"ok":false,"error":"Unauthorized"}  ← BFF gate OK
 ```
 
-In Supabase → SQL Editor, run once:
+---
 
-```text
-supabase/phase1_foundation.sql
-```
+## 7) Stop here → Vercel next
 
-That creates `channel_tips` + `app_settings` and grants `service_role`.
+When health is OK, create the 3 Vercel apps with:
 
-## 7. Webhook smoke (after SSL)
+`API_BASE_URL=https://api.chinmay.life`  
++ same `BFF_SHARED_SECRET` / `ADMIN_API_TOKEN` as this `.env`
+
+See `CRT-chinmay-life.md`.
+
+---
+
+## Useful later
 
 ```bash
-# on VPS
+cd /opt/ind-protection
+sudo -u www-data git pull origin main
+sudo -u www-data npm install
 sudo systemctl restart ind-protection
-curl -s https://api.yourdomain.com/health | jq .
-# poller.mode should be "webhook", running true
-
-# tip path
-# Admin → Settings → change tip teaser → post in channel → Open button
 ```
 
-Switch `.env` on VPS:
+Webhook (optional, after SSL stable):
 
-```
+```env
 TELEGRAM_MODE=webhook
-WEBHOOK_URL=https://api.yourdomain.com/telegram/webhook
-WEBHOOK_SECRET=long-random
+WEBHOOK_URL=https://api.chinmay.life/telegram/webhook
+WEBHOOK_SECRET=...another_openssl_rand...
 ```
 
 Then `sudo systemctl restart ind-protection`.
