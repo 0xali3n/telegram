@@ -1,16 +1,22 @@
 # Deploy overview
 
+## CRT now (personal domain)
+
 ```
-GitHub (this repo)
- ├── Vercel project root=web     → https://YOURDOMAIN.com
- ├── Vercel project root=portal  → https://portal.YOURDOMAIN.com
- ├── Vercel project root=admin   → https://admin.YOURDOMAIN.com
- └── Hostinger VPS (Node bot)   → https://api.YOURDOMAIN.com
-         └── Supabase (DB)
+GitHub (https://github.com/0xali3n/telegram)
+ ├── Hostinger VPS  → https://api.chinmay.life     ← do this FIRST
+ └── Vercel ×3      → *.vercel.app (web / portal / admin)
 ```
 
-1. Push to GitHub  
-2. Three Vercel apps — see `VERCEL.md`  
-3. Hostinger API — see `HOSTINGER.md`  
+Full checklist: **`CRT-chinmay-life.md`**
 
-Cross-links use `NEXT_PUBLIC_*_URL` so Website / Portal / Admin never share one origin.
+## Later (company domain)
+
+```
+ ├── Vercel root=web     → https://company.com
+ ├── Vercel root=portal  → https://portal.company.com
+ ├── Vercel root=admin   → https://admin.company.com
+ └── Hostinger          → https://api.company.com
+```
+
+Also see `HOSTINGER.md` + `VERCEL.md`.

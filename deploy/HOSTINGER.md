@@ -6,7 +6,7 @@ Admin UI goes to **Vercel** (GitHub). This server only runs the Node API + bot.
 ## What you need
 
 - Hostinger VPS (Ubuntu 22.04/24.04, root)
-- Domain A record for API (e.g. `api.yourdomain.com` → VPS IP)
+- Domain A record for API — **CRT:** `api.chinmay.life` → VPS IP (see `CRT-chinmay-life.md`)
 - Repo + `.env` secrets on the server
 - Node.js 20+ (`node -v`)
 
@@ -64,21 +64,33 @@ Logs: `journalctl -u ind-protection -f`
 
 ```bash
 sudo cp deploy/nginx.conf.example /etc/nginx/sites-available/ind-protection
-sudo nano /etc/nginx/sites-available/ind-protection   # set api.yourdomain.com
+sudo nano /etc/nginx/sites-available/ind-protection   # CRT: api.chinmay.life
 sudo ln -sf /etc/nginx/sites-available/ind-protection /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
-sudo certbot --nginx -d api.yourdomain.com
+sudo certbot --nginx -d api.chinmay.life
 ```
 
-Then set webhook env vars and `sudo systemctl restart ind-protection`.
-
-## 5. Point Vercel admin at this API
-
-In Vercel project env:
+Also set on the VPS `.env`:
 
 ```
-API_BASE_URL=https://api.yourdomain.com
+BFF_SHARED_SECRET=...   # openssl rand -hex 32 — same on Vercel web+portal
+ADMIN_API_TOKEN=...
+# After Vercel deploy, set to real *.vercel.app URLs:
+WEB_BASE_URL=https://YOUR-web.vercel.app
+PORTAL_BASE_URL=https://YOUR-portal.vercel.app
 ```
+
+Keep `TELEGRAM_MODE=polling` for CRT; webhook optional later.
+
+## 5. Point Vercel apps at this API
+
+All three Vercel projects:
+
+```
+API_BASE_URL=https://api.chinmay.life
+```
+
+(See `CRT-chinmay-life.md` for full env tables.)
 
 Sign in with an `operators` username/password (seed: `admin` / `admin`).
 
