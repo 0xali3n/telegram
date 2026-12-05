@@ -81,3 +81,41 @@ API_BASE_URL=https://api.yourdomain.com
 ```
 
 Sign in with an `operators` username/password (seed: `admin` / `admin`).
+
+## 6. Before cutover checklist
+
+On your laptop (with `.env` filled):
+
+```bash
+npx tsx scripts/verify-deploy-ready.ts
+```
+
+In Supabase → SQL Editor, run once:
+
+```text
+supabase/phase1_foundation.sql
+```
+
+That creates `channel_tips` + `app_settings` and grants `service_role`.
+
+## 7. Webhook smoke (after SSL)
+
+```bash
+# on VPS
+sudo systemctl restart ind-protection
+curl -s https://api.yourdomain.com/health | jq .
+# poller.mode should be "webhook", running true
+
+# tip path
+# Admin → Settings → change tip teaser → post in channel → Open button
+```
+
+Switch `.env` on VPS:
+
+```
+TELEGRAM_MODE=webhook
+WEBHOOK_URL=https://api.yourdomain.com/telegram/webhook
+WEBHOOK_SECRET=long-random
+```
+
+Then `sudo systemctl restart ind-protection`.

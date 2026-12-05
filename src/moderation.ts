@@ -21,7 +21,8 @@ const BLOCK_CATEGORIES = new Set([
 
 export function moderationEnabled(): boolean {
   if (!env("OPENAI_API_KEY")) return false;
-  return ["1", "true", "yes", "on"].includes(env("AI_MODERATION", "1").toLowerCase());
+  // Default OFF — live/demo path is one rewrite + local risk scan
+  return ["1", "true", "yes", "on"].includes(env("AI_MODERATION", "0").toLowerCase());
 }
 
 export async function moderateText(text: string): Promise<ModerationResult> {

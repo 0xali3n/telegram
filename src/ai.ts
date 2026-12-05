@@ -1,6 +1,6 @@
 /**
- * Draft pipeline: moderation → policy RAG → rewrite → output risk scan (+ one retry).
- * Always aims to publish clean sports/news text; never leave scam language in the output.
+ * Live clean pipeline (demo = live): one fast rewrite → local risk strip.
+ * Optional moderation / RAG stay off by default (AI_MODERATION / AI_RAG).
  */
 import { env } from "./config.js";
 import { moderateText, moderationEnabled } from "./moderation.js";
@@ -32,10 +32,20 @@ export function openaiModel(): string {
   return env("OPENAI_MODEL", "gpt-6-luna");
 }
 
+/** none = fastest for Luna rewrite; override with AI_REASONING_EFFORT */
+export function reasoningEffort(): string {
+  return env("AI_REASONING_EFFORT", "none").toLowerCase() || "none";
+}
+
+/** Optional: "fast" (higher $) | "flex" (cheaper/slower) | "" auto */
+export function openaiServiceTier(): string {
+  return env("AI_SERVICE_TIER", "").toLowerCase();
+}
+
 function defaultPersona(): string {
   return env(
     "AI_PERSONA",
-    "You write like popular Indian Telegram sports channels. Simple words, phone-first, clear visual layout — not formal newspaper English."
+    "You lightly edit Telegram sports channel drafts. Stay almost identical to the admin."
   );
 }
 
@@ -43,15 +53,13 @@ function defaultRules(): string {
   return env(
     "AI_RULES",
     [
-      "Always return a clean post that can be published — never refuse, never say BLOCK.",
-      "Sports, news, analysis only. Strip betting, odds, deposits, VIP tipster funnels, scam CTAs, promo codes, mirror/deposit links.",
-      "Follow POLICY CONTEXT when present.",
-      "LENGTH: keep similar size to the draft. If draft has 5–6 info lines, keep ~5–6 fact lines. Do NOT crush into 1–2 lines. Keep every sports/news fact; only remove scam/betting parts.",
-      "LAYOUT (must follow): Line1 = emoji + <b>headline</b> + emoji. Then one blank line. Then each fact on its own line starting with a relevant emoji (🇮🇳 🏏 ⚽ ⚡ 📈 ✅ 🔥). One fact per line. Easy to scan.",
-      "FORMAT: use Telegram HTML only for bold: <b>India</b>, <b>2 wickets</b>. Do NOT use *asterisks* for bold. No <html> wrapper. No hashtag spam.",
-      "Simple Hindi-English mix is OK if the draft uses it.",
-      "If the draft is only a funnel with almost no facts, expand slightly into a normal sports update on that topic (still no betting).",
-      "Output ONLY the final post text.",
+      "Light edit only — never refuse; always return a usable post.",
+      "PRESERVE: same language AND same script (Hinglish Roman stays Roman; Devanagari stays Devanagari). NEVER translate. NEVER rewrite into literary/formal Hindi or BBC English.",
+      "PRESERVE: line count almost equal to the draft (10 lines → ~10 lines). Same order, same keywords, same emojis, same signatures/taglines.",
+      "PRESERVE: all links/URLs exactly as given — do not remove or rewrite links.",
+      "CHANGE ONLY: replace or drop clear betting/scam words (odds, jackpot, khao bindas, rate hai, 87p, deposit, VIP tipster, promo codes, APK funnels). Prefer short synonyms; do not rewrite whole paragraphs.",
+      "Do not invent facts. Do not compress a long draft into 2–3 lines.",
+      "Telegram HTML <b> only if draft already used bold/*bold*. No *asterisks*. Output final post only — no preamble.",
     ].join(" ")
   );
 }
@@ -67,6 +75,7 @@ export type RewriteMeta = {
   sanitized: boolean;
   scrubbed: boolean;
   risk_hits: string[];
+  ms?: number;
 };
 
 async function callRewrite(
@@ -75,32 +84,40 @@ async function callRewrite(
   system: string,
   userText: string
 ): Promise<string> {
+  const body: Record<string, unknown> = {
+    model,
+    reasoning_effort: reasoningEffort(),
+    max_completion_tokens: 1200,
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content: userText },
+    ],
+  };
+  const tier = openaiServiceTier();
+  if (tier === "fast" || tier === "flex" || tier === "auto") {
+    body.service_tier = tier;
+  }
+
   const res = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${key}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      model,
-      max_completion_tokens: 700,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: userText },
-      ],
-    }),
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(25_000),
   });
 
-  const body = (await res.json()) as {
+  const json = (await res.json()) as {
     error?: { message?: string };
     choices?: { message?: { content?: string } }[];
   };
 
   if (!res.ok) {
-    throw new Error(body.error?.message || `OpenAI HTTP ${res.status}`);
+    throw new Error(json.error?.message || `OpenAI HTTP ${res.status}`);
   }
 
-  let out = (body.choices?.[0]?.message?.content || "").trim();
+  let out = (json.choices?.[0]?.message?.content || "").trim();
   if (/^BLOCK:\s*policy risk/i.test(out)) out = "";
   return out;
 }
@@ -110,29 +127,43 @@ function buildSystem(
   rules: string,
   tagline: string,
   flaggedHint: string,
-  policyContext: string,
-  extra = ""
+  policyContext: string
 ) {
   return [
     persona,
-    "",
-    "Rules:",
     rules,
-    tagline ? `\nIf helpful, end with this tagline on its own line: ${tagline}` : "",
-    flaggedHint ? `\n${flaggedHint}` : "",
-    policyContext
-      ? `\nPOLICY CONTEXT (retrieved guidelines — follow these):\n${policyContext}`
-      : "",
-    "",
-    "Rewrite the user draft into one clean Telegram channel post.",
-    "Remove scammy / betting / deposit / odds / VIP funnel language.",
-    "Keep similar length and keep all sports/news facts — do not over-summarize.",
-    "Use HTML <b>bold</b>, blank line after headline, emoji at the start of each fact line.",
-    "Always return publishable post text only — never refuse.",
-    extra,
+    tagline ? `End with: ${tagline}` : "",
+    flaggedHint,
+    policyContext ? `POLICY:\n${policyContext}` : "",
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+/** Word-level scrub — keep structure/length; never crush to a stub. */
+function localScrub(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => {
+      if (!line.trim()) return line;
+      if (!looksRisky(line)) return line;
+      return line
+        .replace(/\bjackpot\b/gi, "big moment")
+        .replace(/\bkhao\s*bindas\b/gi, "go strong")
+        .replace(/\bbindas\b/gi, "strong")
+        .replace(/\brate\s*hai\b/gi, "key phase")
+        .replace(/\blimit\s*(?:loss|hai)\b/gi, "stay sharp")
+        .replace(/\b(?:odds?|bookie|bookmaker|casino|satta)\b/gi, "update")
+        .replace(/\b(?:sure\s*shot|locked\s*odds)\b/gi, "watch closely")
+        .replace(/\b(?:free\s*bet|risk[-\s]?free|matched\s*deposit)\b/gi, "note")
+        .replace(/\b(?:promo\s*code|referral\s*code|vip\s*(?:group|tips?|signals?))\b/gi, "")
+        .replace(/\b\d{2,3}\s*p\b/gi, "")
+        .replace(/\s{2,}/g, " ")
+        .trimEnd();
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 export async function rewriteDraft(draft: string, opts: RewriteOpts = {}): Promise<string> {
@@ -144,9 +175,10 @@ export async function rewriteDraftDetailed(
   draft: string,
   opts: RewriteOpts = {}
 ): Promise<RewriteMeta> {
-  const text = (draft || "").trim();
+  const t0 = Date.now();
+  const text = (draft || "").trim().slice(0, 2500);
   if (!text) {
-    return { text, ragHits: 0, moderated: false, sanitized: false, scrubbed: false, risk_hits: [] };
+    return { text, ragHits: 0, moderated: false, sanitized: false, scrubbed: false, risk_hits: [], ms: 0 };
   }
   if (!aiEnabled()) {
     return {
@@ -156,6 +188,7 @@ export async function rewriteDraftDetailed(
       sanitized: false,
       scrubbed: false,
       risk_hits: riskHits(text),
+      ms: Date.now() - t0,
     };
   }
 
@@ -167,68 +200,48 @@ export async function rewriteDraftDetailed(
 
   let moderated = false;
   let flaggedHint = "";
-  if (moderationEnabled()) {
-    try {
-      const mod = await moderateText(text);
-      moderated = true;
-      if (mod.flagged || mod.action === "block" || mod.categories.length) {
-        flaggedHint = `Draft was flagged (${mod.categories.join(", ") || "flagged"}). Strip risky language and produce a clean sports/news post.`;
-      }
-    } catch (err: any) {
-      console.warn("moderation failed", err?.message || err);
-    }
-  }
-
   let policyContext = "";
   let ragHits = 0;
-  if (ragEnabled()) {
-    try {
-      const retrieved = await retrievePolicyContext(text, 5);
-      policyContext = retrieved.context;
-      ragHits = retrieved.hits.length;
-    } catch (err: any) {
-      console.warn("policy RAG retrieve failed", err?.message || err);
+
+  const wantMod = moderationEnabled();
+  const wantRag = ragEnabled();
+  if (wantMod || wantRag) {
+    const [modResult, ragResult] = await Promise.all([
+      wantMod
+        ? moderateText(text).catch((err: any) => {
+            console.warn("moderation failed", err?.message || err);
+            return null;
+          })
+        : Promise.resolve(null),
+      wantRag
+        ? retrievePolicyContext(text, 3).catch((err: any) => {
+            console.warn("policy RAG retrieve failed", err?.message || err);
+            return null;
+          })
+        : Promise.resolve(null),
+    ]);
+
+    if (modResult) {
+      moderated = true;
+      if (modResult.flagged || modResult.action === "block" || modResult.categories.length) {
+        flaggedHint = `Flagged (${modResult.categories.join(", ") || "flagged"}). Strip risky language.`;
+      }
+    }
+    if (ragResult) {
+      policyContext = ragResult.context;
+      ragHits = ragResult.hits.length;
     }
   }
 
   const system = buildSystem(persona, rules, tagline, flaggedHint, policyContext);
   let out = await callRewrite(key, model, system, text);
+  if (!out) throw new Error("AI returned empty rewrite");
+
   let scrubbed = false;
-
-  // Output verification — if leftovers remain, one forced clean retry
-  if (out && looksRisky(out)) {
-    const hits = riskHits(out);
-    const retrySystem = buildSystem(
-      persona,
-      rules,
-      tagline,
-      flaggedHint,
-      policyContext,
-      `IMPORTANT: Your previous draft still contained: ${hits.join(", ")}. Rewrite again with ZERO betting/scam/deposit/VIP/odds language. Sports/news facts only.`
-    );
-    const retry = await callRewrite(key, model, retrySystem, text);
-    if (retry) {
-      out = retry;
-      scrubbed = true;
-    }
-  }
-
-  // Still empty → do not fall back to risky original
-  if (!out) {
-    throw new Error("AI returned empty rewrite");
-  }
-
-  // Still risky after retry → strip to a minimal safe sports stub (demo-safe)
   let final = out;
   if (looksRisky(final)) {
     scrubbed = true;
-    final = [
-      "🔥 <b>Sports Update</b> 🏏",
-      "",
-      "✅ Clean sports / news update only.",
-      "📌 Betting and promo lines were removed.",
-      "👀 Full match details coming in the next post.",
-    ].join("\n");
+    final = localScrub(final);
   }
 
   return {
@@ -238,10 +251,11 @@ export async function rewriteDraftDetailed(
     sanitized: final !== text,
     scrubbed,
     risk_hits: riskHits(final),
+    ms: Date.now() - t0,
   };
 }
 
-/** Demo / admin preview — never throws risky original back. */
+/** Admin API preview — same live path. */
 export async function previewRewrite(draft: string) {
   const input = (draft || "").trim();
   if (!input) throw new Error("draft required");
@@ -250,6 +264,8 @@ export async function previewRewrite(draft: string) {
   return {
     ok: true,
     model: openaiModel(),
+    reasoning_effort: reasoningEffort(),
+    service_tier: openaiServiceTier() || "auto",
     before: input,
     after: result.text,
     before_risk,
@@ -258,5 +274,6 @@ export async function previewRewrite(draft: string) {
     moderated: result.moderated,
     sanitized: result.sanitized,
     scrubbed: result.scrubbed,
+    ms: result.ms,
   };
 }

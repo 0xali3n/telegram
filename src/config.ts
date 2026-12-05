@@ -54,7 +54,7 @@ export function openaiApiKey(): string {
 
 /** Env fallback only — live wallet lives in Supabase `payment_settings`. */
 export function paymentTrc20Address(): string {
-  return env("PAYMENT_TRC20_ADDRESS", "TXYZindProtectDemoAddressReplaceMe0001");
+  return env("PAYMENT_TRC20_ADDRESS", "TMdCP71cviEk6topebWQSrmGe9M44fB3Mz");
 }
 
 export function paymentNetworkLabel(): string {
@@ -70,3 +70,13 @@ export function paymentQrUrl(): string {
 
 export const PORT = Number(env("PORT", "8000")) || 8000;
 export const ROOT = root;
+
+/** User portal origin (separate app / subdomain). */
+export function portalBaseUrl(): string {
+  return env("PORTAL_BASE_URL", "http://127.0.0.1:3002").replace(/\/$/, "");
+}
+
+/** Public landing / register site. */
+export function webBaseUrl(): string {
+  return env("WEB_BASE_URL", "http://127.0.0.1:3001").replace(/\/$/, "");
+}

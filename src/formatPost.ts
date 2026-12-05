@@ -38,3 +38,12 @@ export function stampHtml(): string {
 export function buildEchoHtml(body: string): string {
   return (toTelegramHtml(body) + stampHtml()).trim();
 }
+
+/** Caption-safe (Telegram max 1024). Keeps stamp short. */
+export function buildEchoCaption(body: string): string {
+  const core = toTelegramHtml(body);
+  const stamped = `${core}\n\n🛡 <b>${BRAND_NAME}</b>`.trim();
+  if (stamped.length <= 1024) return stamped;
+  const room = 1024 - `\n\n🛡 ${BRAND_NAME}`.length;
+  return `${core.slice(0, Math.max(0, room)).trim()}\n\n🛡 <b>${BRAND_NAME}</b>`;
+}

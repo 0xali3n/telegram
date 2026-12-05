@@ -26,7 +26,8 @@ const CACHE_MS = 24 * 60 * 60 * 1000;
 
 export function ragEnabled(): boolean {
   if (!env("OPENAI_API_KEY")) return false;
-  return ["1", "true", "yes", "on"].includes(env("AI_RAG", "1").toLowerCase());
+  // Default OFF — embeddings add latency; rewrite rules cover strip policy
+  return ["1", "true", "yes", "on"].includes(env("AI_RAG", "0").toLowerCase());
 }
 
 export function embeddingModel(): string {

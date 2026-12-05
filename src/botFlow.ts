@@ -1,15 +1,14 @@
+/**
+ * Bot = channel protection + approve DMs.
+ * Plans / payment / profile / channel onboarding live on the website + portal.
+ */
 import * as brand from "./brand.js";
+import { portalBaseUrl, webBaseUrl } from "./config.js";
 import * as db from "./db.js";
-import {
-  formatPeriod,
-  formatShortDate,
-  remainingLabel,
-  resolveExpiresAt,
-  resolveStartedAt,
-} from "./plan.js";
-import { getPaymentQr, rememberQrFileId } from "./paymentQr.js";
+import { formatPeriod, remainingLabel } from "./plan.js";
 import { getBotId, getBotUsername } from "./runtime.js";
 import * as session from "./session.js";
+import { getTip, parseTipCallbackData } from "./tipReveal.js";
 import * as tg from "./tg.js";
 
 type JsonObject = Record<string, any>;
@@ -21,24 +20,24 @@ type InlineButton = {
 };
 type ReplyMarkup = { inline_keyboard: InlineButton[][] };
 
-const CHANNEL_RE = /(?:https?:\/\/)?t\.me\/([A-Za-z0-9_]+)|@([A-Za-z0-9_]+)/;
-
 const CHANNEL_ADMIN_RIGHTS = [
-  "change_info",
   "post_messages",
   "edit_messages",
   "delete_messages",
-  "restrict_members",
-  "invite_users",
-  "pin_messages",
-  "promote_members",
-  "manage_video_chats",
-  "manage_chat",
-  "manage_topics",
   "post_stories",
   "edit_stories",
   "delete_stories",
+  "change_info",
+  "restrict_members",
+  "invite_users",
+  "pin_messages",
+  "manage_topics",
+  "promote_members",
+  "manage_video_chats",
+  "manage_chat",
   "manage_direct_messages",
+  "manage_tags",
+  "send_welcome_messages",
 ].join("+");
 
 /** Keep chat clean — delete previous bot UI messages per user. */
@@ -47,6 +46,7 @@ const uiMsgs = new Map<number, number[]>();
 export async function registerBotCommands(token: string): Promise<void> {
   await Promise.all([
     tg.setMyCommands(token, brand.BOT_COMMANDS),
+    tg.setMyName(token, brand.BRAND_NAME).catch(() => undefined),
     tg.setMyShortDescription(token, brand.BOT_SHORT_DESCRIPTION).catch(() => undefined),
     tg.setMyDescription(token, brand.BOT_DESCRIPTION).catch(() => undefined),
   ]);
@@ -57,139 +57,41 @@ function kb(rows: InlineButton[][]): ReplyMarkup {
 }
 
 function addUrl(botUsername: string): string {
-  return `https://t.me/${botUsername}?startchannel&admin=${CHANNEL_ADMIN_RIGHTS}`;
+  const bot = String(botUsername || "").replace(/^@/, "");
+  // tg:// keeps `+` intact when opening from clients
+  return `tg://resolve?domain=${bot}&startchannel&admin=${CHANNEL_ADMIN_RIGHTS}`;
 }
 
-function plansKb(): ReplyMarkup {
-  return kb(
-    Object.entries(db.PLANS).map(([code, plan]) => [
-      {
-        text: `🛡 ${plan.name}  ·  ${plan.price_label}`,
-        callback_data: `plan:${code}`,
-      },
-    ])
-  );
-}
-
-function homeGuestKb(): ReplyMarkup {
-  return kb([[{ text: "🛡 Get protection", callback_data: "flow:plans" }]]);
-}
-
-function homeMenuKb(current: Awaited<ReturnType<typeof state>>): ReplyMarkup {
-  const rows: InlineButton[][] = [
-    [
-      { text: "📊 Status", callback_data: "flow:home" },
-      { text: "👤 Profile", callback_data: "flow:profile" },
-    ],
-  ];
-
-  if (current.sub) {
-    const actions: InlineButton[] = [
-      { text: "🔄 Buy / renew", callback_data: "flow:plans" },
-    ];
-    const max = current.channelSlots.max || 0;
-    if (max > 0 && current.channelSlots.used < max) {
-      actions.push({ text: "➕ Add channel", callback_data: "flow:add_channel" });
-    }
-    rows.push(actions);
-    if (max > 0 && current.channelSlots.used >= max) {
-      rows.push([{ text: "⬆ Upgrade for more channels", callback_data: "flow:plans" }]);
-    }
-    return kb(rows);
-  }
-
-  if (current.user.plan_status === "expired") {
-    rows.push([{ text: "🔄 Renew protection", callback_data: "flow:plans" }]);
-    return kb(rows);
-  }
-
-  rows.push([{ text: "🛡 Get protection", callback_data: "flow:plans" }]);
-  return kb(rows);
-}
-
-/** Alias for connect-success screens */
-function homeLiveKb(): ReplyMarkup {
+function siteKb(botUsername: string): ReplyMarkup {
   return kb([
-    [
-      { text: "📊 Status", callback_data: "flow:home" },
-      { text: "👤 Profile", callback_data: "flow:profile" },
-    ],
-    [
-      { text: "🔄 Buy / renew", callback_data: "flow:plans" },
-      { text: "➕ Add channel", callback_data: "flow:add_channel" },
-    ],
+    [{ text: "🌐 Open website", url: webBaseUrl() }],
+    [{ text: "👤 User portal", url: portalBaseUrl() }],
+    [{ text: "➕ Add me to a channel", url: addUrl(botUsername) }],
   ]);
 }
 
-function channelPromptKb(): ReplyMarkup {
-  return kb([
-    [{ text: "Change plan", callback_data: "flow:plans" }],
-    [{ text: "Home", callback_data: "flow:home" }],
-  ]);
-}
-
-function paymentKb(address: string): ReplyMarkup {
-  return kb([
-    [{ text: "📋 Copy USDT address", copy_text: { text: address } }],
-    [{ text: "✅ I’ve paid — notify team", callback_data: "paid:submit" }],
-    [{ text: "Change plan", callback_data: "flow:plans" }],
-  ]);
-}
-
-function connectKb(botUsername: string, showVerify = false): ReplyMarkup {
-  const rows: InlineButton[][] = [[{ text: "➕ Add me to your channel", url: addUrl(botUsername) }]];
-  if (showVerify) rows.push([{ text: "Check connection", callback_data: "verify:channel" }]);
-  rows.push([{ text: "🏠 Home", callback_data: "flow:home" }]);
-  return kb(rows);
-}
-
-function reviewKb(): ReplyMarkup {
-  return kb([[{ text: "🏠 Home", callback_data: "flow:home" }]]);
-}
-
-function parseChannelUsername(text: string): string | null {
-  const match = CHANNEL_RE.exec((text || "").trim());
-  return (match?.[1] || match?.[2] || "").toLowerCase() || null;
-}
-
-function friendlyTgError(error: unknown): string {
-  const raw = String(error);
-  const low = raw.toLowerCase();
-  if (low.includes("member list is inaccessible")) {
-    return "Not an admin there yet. Tap Add me — leave all toggles ON.";
+function takeUiIds(chatId: number, keepId?: number | null): number[] {
+  const prev = uiMsgs.get(chatId) || [];
+  if (keepId == null) {
+    uiMsgs.set(chatId, []);
+    return prev;
   }
-  if (low.includes("chat not found")) return "Channel not found. Check @username.";
-  if (low.includes("bot is not a member") || low.includes("not enough rights")) {
-    return "I’m not in that channel, or rights are missing.";
-  }
-  return "Couldn’t verify yet. Add me again with all toggles ON.";
+  const rest = prev.filter((id) => id !== keepId);
+  uiMsgs.set(chatId, keepId ? [keepId] : []);
+  return rest;
 }
 
 async function remember(chatId: number, messageId?: number | null) {
-  if (messageId == null) return;
-  const list = uiMsgs.get(chatId) || [];
-  list.push(Number(messageId));
-  uiMsgs.set(chatId, list.slice(-8));
+  if (!messageId) return;
+  const cur = uiMsgs.get(chatId) || [];
+  cur.push(messageId);
+  uiMsgs.set(chatId, cur.slice(-6));
 }
 
 function deleteUiSoon(token: string, chatId: number, ids: number[]) {
-  // Don't block the next send on delete latency
-  Promise.all(
-    [...new Set(ids)].map(async (id) => {
-      try {
-        await tg.deleteMessage(token, chatId, id);
-      } catch {
-        /* already gone */
-      }
-    })
-  ).catch(() => undefined);
-}
-
-function takeUiIds(chatId: number, alsoDelete?: number | null) {
-  const ids = [...(uiMsgs.get(chatId) || [])];
-  if (alsoDelete != null) ids.push(Number(alsoDelete));
-  uiMsgs.set(chatId, []);
-  return ids;
+  for (const id of ids) {
+    tg.deleteMessage(token, chatId, id).catch(() => undefined);
+  }
 }
 
 async function present(
@@ -199,48 +101,32 @@ async function present(
   replyMarkup?: ReplyMarkup,
   opts: {
     replaceMessageId?: number | null;
-    asPhoto?: boolean;
-    photo?: string | Buffer;
   } = {}
 ) {
-  // Prefer in-place edit for text UI — 1 Telegram call, no delete race (feels instant)
-  if (!opts.asPhoto && opts.replaceMessageId) {
+  if (opts.replaceMessageId) {
     try {
       const edited = await tg.editMessageText(token, chatId, opts.replaceMessageId, text, {
         reply_markup: replyMarkup,
         parse_mode: "HTML",
       });
-      // Keep only this message in the UI stack
       uiMsgs.set(chatId, [opts.replaceMessageId]);
       return edited || { message_id: opts.replaceMessageId };
     } catch {
-      // Fall through to send+cleanup if edit fails (e.g. message was a photo)
+      /* fall through */
     }
   }
 
   const oldIds = takeUiIds(chatId, opts.replaceMessageId ?? null);
-
-  let msg: any;
-  if (opts.asPhoto && opts.photo != null) {
-    msg = await tg.sendPhotoUpload(token, chatId, opts.photo, {
-      caption: text,
-      reply_markup: replyMarkup,
-      parse_mode: "HTML",
-    });
-  } else {
-    msg = await tg.sendMessage(token, chatId, text, {
-      reply_markup: replyMarkup,
-      parse_mode: "HTML",
-    });
-  }
-
+  const msg = await tg.sendMessage(token, chatId, text, {
+    reply_markup: replyMarkup,
+    parse_mode: "HTML",
+  });
   await remember(chatId, msg?.message_id);
   deleteUiSoon(token, chatId, oldIds);
   return msg;
 }
 
 async function state(telegramId: number) {
-  // Re-read Supabase so admin deletes / plan changes show up (RAM alone can be stale)
   await session.refresh(telegramId);
   if (!session.peek(telegramId)) {
     await session.ensure(telegramId);
@@ -248,278 +134,361 @@ async function state(telegramId: number) {
   return session.getBundle(telegramId);
 }
 
-function planStatusBlock(current: Awaited<ReturnType<typeof state>>): string {
-  const plan = db.PLANS[current.selectedPlan || ""];
-  const started = current.planStartedAt || resolveStartedAt(current.user);
-  const expires = current.planExpiresAt || resolveExpiresAt(current.user);
-  const slots = current.channelSlots;
-  const lines: string[] = [brand.RULE, "📋 <b>Your protection</b>"];
-
-  if (!current.selectedPlan && current.user.plan_status === "none") {
-    lines.push("No plan yet — tap Get protection to start.");
-    return lines.join("\n");
-  }
-
-  const status = current.sub
-    ? "🟢 Active"
-    : current.user.plan_status === "expired"
-      ? "🔴 Expired"
-      : current.user.payment_status === "pending"
-        ? "⏳ Payment pending"
-        : `· ${current.user.plan_status || "none"}`;
-
-  lines.push(`${plan?.name || current.selectedPlan || "Plan"} · ${status}`);
-  if (started || expires) {
-    lines.push(`📅 ${formatPeriod(started, expires)}`);
-    lines.push(`⏱ ${remainingLabel(expires)}`);
-  }
-  if (slots.max) lines.push(`📡 Channels ${slots.used}/${slots.max}`);
-
-  const bits: string[] = [];
-  for (const c of current.verified) bits.push(`@${c.username} ✓`);
-  for (const c of current.pending) bits.push(`@${c.username} …`);
-  for (const c of current.paused) bits.push(`@${c.username} ⏸`);
-  if (bits.length) lines.push(bits.join(" · "));
-
-  if (current.user.payment_status === "pending" && current.sub) {
-    lines.push(`🔄 Renewal in review · ₹${current.user.payment_amount ?? "—"}`);
-  }
-  return lines.join("\n");
+function friendlyTgError(error: unknown): string {
+  const raw = String((error as any)?.message || error || "");
+  if (/chat not found/i.test(raw)) return "Channel not found — check the @username.";
+  if (/bot is not a member/i.test(raw)) return "I’m not in that channel yet — add me as admin first.";
+  if (/not enough rights/i.test(raw)) return "Need Post + Delete admin rights on the channel.";
+  return `Telegram error: ${raw.slice(0, 160)}`;
 }
 
-function introText(current: Awaited<ReturnType<typeof state>>): { text: string; markup: ReplyMarkup } {
-  const known =
-    Boolean(current.sub) ||
-    current.user.plan_status === "expired" ||
-    current.user.payment_status === "pending" ||
-    current.flow !== "idle";
-  const head = brand.heroBanner(known);
-  const status = planStatusBlock(current);
-  const menu = homeMenuKb(current);
-
-  if (current.verified.length && current.sub) {
-    return {
-      text: `${head}\n\n${status}\n\n${brand.activeCta()}`,
-      markup: menu,
-    };
-  }
-
-  if (current.paused.length && current.sub) {
-    return {
-      text: `${head}\n\n${status}\n\n${brand.pausedCta()}`,
-      markup: menu,
-    };
-  }
-
-  if (
-    (current.user.payment_status === "pending" || current.flow === "await_review") &&
-    !current.sub
-  ) {
-    const plan = db.PLANS[current.selectedPlan || ""];
-    const ch = current.user.channel_username ? `@${current.user.channel_username}` : "your channel";
-    return {
-      text: `${head}\n\n${status}\n\n⏳ <b>Payment under review</b>\n${ch} · ${plan?.name || "Plan"} · ₹${current.user.payment_amount || plan?.price_amount || "—"}\nWe’ll unlock as soon as USDT is confirmed.`,
-      markup: reviewKb(),
-    };
-  }
-
-  if (current.sub && current.pending.length) {
-    return {
-      text: `${head}\n\n${status}\n\n${brand.connectPrompt(current.pending[0].username)}`,
-      markup: connectKb(getBotUsername(), true),
-    };
-  }
-
-  if (current.sub && !current.channels.length) {
-    return {
-      text: `${head}\n\n${status}\n\n📡 Send your channel:\n<code>@mychannel</code> or t.me link`,
-      markup: channelPromptKb(),
-    };
-  }
-
-  if (current.flow === "await_channel" || current.flow === "await_add_channel") {
-    const plan = db.PLANS[current.selectedPlan || ""];
-    return {
-      text: `${head}\n\n${status}\n\n📦 Send channel for <b>${plan?.name || "plan"}</b>:\n<code>@mychannel</code>`,
-      markup: channelPromptKb(),
-    };
-  }
-
-  if (current.flow === "await_payment") {
-    const plan = db.PLANS[current.selectedPlan || ""];
-    return {
-      text: `${head}\n\n${status}\n\n💳 Finish payment for <b>${plan?.name || "plan"}</b> to activate your shield.`,
-      markup: kb([
-        [{ text: "💳 Open payment", callback_data: "flow:pay" }],
-        [{ text: "🏠 Home", callback_data: "flow:home" }],
-      ]),
-    };
-  }
-
-  if (current.user.plan_status === "expired") {
-    return {
-      text: `${head}\n\n${status}\n\n${brand.expiredCta()}`,
-      markup: kb([[{ text: "🔄 Renew protection", callback_data: "flow:plans" }]]),
-    };
-  }
-
-  return {
-    text: `${head}\n\n${status}\n\n${brand.guestCta()}`,
-    markup: kb([
-      [{ text: "🛡 Get protection", callback_data: "flow:plans" }],
-      ...plansKb().inline_keyboard,
-    ]),
-  };
+function approvedPortalKb(creds: {
+  username: string;
+  password: string;
+  portalUrl: string;
+}): ReplyMarkup {
+  return kb([
+    [{ text: "Open portal", url: creds.portalUrl }],
+    [
+      { text: "Copy username", copy_text: { text: creds.username } },
+      { text: "Copy password", copy_text: { text: creds.password } },
+    ],
+  ]);
 }
 
-async function showHome(
+/** Notify customer after operator approves payment — brand welcome + login. */
+export async function notifyPaymentApproved(
   token: string,
   telegramId: number,
-  replaceMessageId?: number | null
+  _botUsername: string,
+  creds?: {
+    username: string;
+    password: string;
+    portalUrl: string;
+    returning?: boolean;
+  } | null
 ): Promise<void> {
-  const current = await state(telegramId);
-  const screen = introText(current);
-  await present(token, telegramId, screen.text, screen.markup, { replaceMessageId });
-}
-
-async function showPlans(
-  token: string,
-  telegramId: number,
-  replaceMessageId?: number | null
-): Promise<void> {
-  const current = await state(telegramId);
-  const renew = Boolean(current.sub);
-  await present(
-    token,
-    telegramId,
-    `${brand.plansIntro(renew)}\n\n${planStatusBlock(current)}\n\n👇 Tap a plan:`,
-    kb([...plansKb().inline_keyboard, [{ text: "🏠 Home", callback_data: "flow:home" }]]),
-    { replaceMessageId }
-  );
-}
-
-async function showAddChannelPrompt(
-  token: string,
-  telegramId: number,
-  replaceMessageId?: number | null
-): Promise<void> {
-  const current = await state(telegramId);
-  if (!current.sub) {
-    await showPlans(token, telegramId, replaceMessageId);
-    return;
-  }
-  const max = current.channelSlots.max;
-  if (max > 0 && current.channelSlots.used >= max) {
-    await present(
-      token,
-      telegramId,
-      `${planStatusBlock(current)}\n\nYou’re at <b>${current.channelSlots.used}/${max}</b> channels.\nUpgrade plan for more slots:`,
-      plansKb(),
-      { replaceMessageId }
-    );
-    return;
-  }
-  session.setFlow(telegramId, "await_add_channel");
-  await present(
-    token,
-    telegramId,
-    `${planStatusBlock(current)}\n\nSend the new channel:\n<code>@mychannel</code> or t.me link`,
-    channelPromptKb(),
-    { replaceMessageId }
-  );
-}
-
-async function showProfile(
-  token: string,
-  telegramId: number,
-  replaceMessageId?: number | null
-): Promise<void> {
-  const current = await state(telegramId);
-  const body = session
-    .profileSummary(telegramId)
-    .split("\n")
-    .map((line) => line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"))
-    .join("\n");
-  await present(token, telegramId, `${planStatusBlock(current)}\n\n${body}`, homeMenuKb(current), {
-    replaceMessageId,
-  });
-}
-
-async function showPayment(
-  token: string,
-  telegramId: number,
-  replaceMessageId?: number | null
-): Promise<void> {
-  const current = await state(telegramId);
-  const plan = db.PLANS[current.selectedPlan || ""];
-  const channel =
-    current.user.channel_username ||
-    current.pending[0]?.username ||
-    current.channels[0]?.username;
-  if (!plan) {
-    await showPlans(token, telegramId, replaceMessageId);
-    return;
-  }
-  if (!channel && !current.sub) {
-    session.setFlow(telegramId, "await_channel", plan.code);
-    await present(
-      token,
-      telegramId,
-      `Send your channel first:\n<code>@mychannel</code>`,
-      channelPromptKb(),
-      { replaceMessageId }
-    );
-    return;
-  }
-
-  const pay = await db.getPaymentSettings();
-  const address = pay.trc20_address;
-  const network = pay.network_label;
-  const renew = Boolean(current.sub);
-  const caption = brand.paymentCaption({
-    renew,
-    channel,
-    planName: plan.name,
-    amount: plan.price_amount,
-    network,
-    address,
-    currentEnd: renew && current.planExpiresAt ? formatShortDate(current.planExpiresAt) : null,
-  });
-
+  // Lightweight name lookup — don't block approve on a full session rebuild
+  let firstName = "there";
   try {
-    const qr = await getPaymentQr(address);
-    const photo = qr.kind === "file_id" ? qr.fileId : qr.buffer;
-    const msg = await present(token, telegramId, caption, paymentKb(address), {
-      replaceMessageId,
-      asPhoto: true,
-      photo,
-    });
-    const fileId = tg.photoFileId(msg);
-    if (fileId) rememberQrFileId(address, fileId);
+    const peeked = session.peek(telegramId);
+    if (peeked?.first_name) {
+      firstName = String(peeked.first_name).trim().split(/\s+/)[0] || firstName;
+    } else {
+      const u = await db.getUser(telegramId);
+      if (u?.first_name) {
+        firstName = String(u.first_name).trim().split(/\s+/)[0] || firstName;
+      }
+    }
   } catch {
-    await present(token, telegramId, caption, paymentKb(address), { replaceMessageId });
+    /* keep default */
   }
+
+  const returning = Boolean(creds?.returning);
+  const portal = creds?.portalUrl || portalBaseUrl();
+  const user = creds?.username || "—";
+  const pass = creds?.password || "—";
+
+  const lines = returning
+    ? [
+        `🛡 <b>${brand.BRAND_NAME}</b>`,
+        `<i>${brand.TAGLINE}</i>`,
+        brand.RULE,
+        `Welcome back, ${firstName}.`,
+        ``,
+        `Payment verified — your plan is updated.`,
+        `Same portal login:`,
+        ``,
+        `Username · <code>${user}</code>`,
+        `Password · <code>${pass}</code>`,
+      ]
+    : [
+        `🛡 <b>${brand.BRAND_NAME}</b>`,
+        `<i>${brand.TAGLINE}</i>`,
+        brand.RULE,
+        `Hi ${firstName},`,
+        ``,
+        `Payment verified. You're in.`,
+        ``,
+        `Username · <code>${user}</code>`,
+        `Password · <code>${pass}</code>`,
+        ``,
+        `Open the portal to add channels & manage your plan.`,
+      ];
+
+  const markup =
+    creds?.username && creds.password
+      ? approvedPortalKb({
+          username: creds.username,
+          password: creds.password,
+          portalUrl: portal,
+        })
+      : kb([[{ text: "Open portal", url: portal }]]);
+
+  await present(token, telegramId, lines.join("\n"), markup);
 }
 
-async function showConnect(
+/** Payment not found / declined by admin. */
+export async function notifyPaymentDeclined(
+  token: string,
+  telegramId: number,
+  firstName?: string | null
+): Promise<void> {
+  const name = String(firstName || "").trim().split(/\s+/)[0] || "there";
+  const text = [
+    `Hi ${name},`,
+    ``,
+    `We reviewed your payment claim, but we could not confirm the transfer.`,
+    ``,
+    `If you already paid, reply here with the transaction ID / screenshot and the exact USDT amount.`,
+    `Otherwise you can start a fresh checkout on the website.`,
+    ``,
+    `<code>${webBaseUrl()}</code>`,
+  ].join("\n");
+  await present(token, telegramId, text, kb([[{ text: "Open website", url: webBaseUrl() }]]));
+}
+
+async function showWebsiteHome(
   token: string,
   telegramId: number,
   botUsername: string,
-  replaceMessageId?: number | null
+  firstName?: string | null
 ): Promise<void> {
-  const current = await state(telegramId);
-  if (!current.sub) {
-    await showHome(token, telegramId, replaceMessageId);
-    return;
-  }
-  const username = current.pending[0]?.username || current.user.channel_username;
+  const name = String(firstName || "").trim().split(/\s+/)[0] || "there";
+  const text = [
+    `Hi ${name} 👋`,
+    "",
+    `🛡 <b>${brand.BRAND_NAME}</b>`,
+    brand.RULE,
+    `Plans, payment, and account management are on the <b>website</b>.`,
+    `This chat is for protection alerts and your portal login after approval.`,
+    "",
+    `🌐 Website: <code>${webBaseUrl()}</code>`,
+    `👤 Portal: <code>${portalBaseUrl()}</code>`,
+  ].join("\n");
+  await present(token, telegramId, text, siteKb(botUsername));
+}
+
+/** Portal “Add channel” → /start addchannel — button opens Telegram’s add-as-admin picker. */
+async function showAddChannelGuide(
+  token: string,
+  telegramId: number,
+  botUsername: string,
+  firstName?: string | null
+): Promise<void> {
+  const name = String(firstName || "").trim().split(/\s+/)[0] || "there";
+  const text = [
+    `Hi ${name},`,
+    "",
+    `➕ <b>Add me to your channel</b>`,
+    "",
+    `1. Tap the button below`,
+    `2. Pick the channel`,
+    `3. Leave admin rights ON → Add`,
+    "",
+    `I’ll detect it automatically — then confirm in the portal.`,
+  ].join("\n");
   await present(
     token,
     telegramId,
-    brand.connectPrompt(username),
-    connectKb(botUsername, true),
-    { replaceMessageId }
+    text,
+    kb([
+      [{ text: "➕ Add bot to channel", url: addUrl(botUsername) }],
+      [{ text: "Open portal", url: portalBaseUrl() }],
+    ])
   );
+}
+
+/** After website “I’ve paid” → deep link Start — confirm DM channel is open (no portal yet). */
+async function showCheckoutConnected(
+  token: string,
+  telegramId: number,
+  _botUsername: string,
+  firstName?: string | null,
+  _orderRef?: string | null
+): Promise<void> {
+  const name = String(firstName || "").trim().split(/\s+/)[0] || "there";
+  const text = [
+    `Hi ${name},`,
+    "",
+    `✅ <b>You're connected.</b>`,
+    "",
+    `We’ll message you here after payment is verified — with your portal login.`,
+  ].join("\n");
+  // No buttons yet — Open portal + credentials only after admin approve
+  await present(token, telegramId, text);
+}
+
+export async function handlePrivateMessage(
+  token: string,
+  message: JsonObject,
+  botUsername: string
+): Promise<void> {
+  const chat = message.chat || {};
+  if (chat.type !== "private") return;
+
+  const user = message.from || {};
+  const telegramId = Number(user.id);
+  const text = String(message.text || "").trim();
+  const parts = text.split(/\s+/);
+  const command = parts[0]?.startsWith("/")
+    ? parts[0].toLowerCase().split("@", 1)[0]
+    : "";
+  const startPayload = command === "/start" && parts[1] ? parts[1].trim() : "";
+
+  // Remember the user so approve DMs / tip fallbacks can reach them
+  await session.ensure(telegramId, {
+    username: user.username,
+    firstName: user.first_name,
+  });
+
+  // Portal → Add channel: /start addchannel
+  if (
+    command === "/start" &&
+    startPayload &&
+    /^(addchannel|add_channel|addbot|verify)$/i.test(startPayload)
+  ) {
+    await showAddChannelGuide(token, telegramId, botUsername, user.first_name);
+    return;
+  }
+
+  // Checkout deep link: /start ord_… or /start pay_…
+  if (
+    command === "/start" &&
+    startPayload &&
+    /^(ord_|pay_)/i.test(startPayload)
+  ) {
+    const orderRef = startPayload.replace(/^pay_/i, "ord_");
+    // Link order → numeric chat id now so admin Approve is instant (no @username resolve)
+    try {
+      const order = await db.getWebOrder(orderRef);
+      if (order && (order.status === "submitted" || order.status === "awaiting_payment")) {
+        await db.setWebOrderTelegramId(orderRef, telegramId);
+        await db.syncUserFromWebOrder(order, {
+          telegramId,
+          username: user.username ? String(user.username).toLowerCase() : null,
+        });
+      }
+    } catch (linkErr: any) {
+      console.warn("checkout Start link failed", linkErr?.message || linkErr);
+    }
+    await showCheckoutConnected(
+      token,
+      telegramId,
+      botUsername,
+      user.first_name,
+      orderRef
+    );
+    return;
+  }
+
+  if (command === "/start" || command === "/home" || command === "/cancel" || !command) {
+    await showWebsiteHome(token, telegramId, botUsername, user.first_name);
+    return;
+  }
+
+  await showWebsiteHome(token, telegramId, botUsername, user.first_name);
+}
+
+export async function handleCallback(
+  token: string,
+  callback: JsonObject,
+  botUsername: string
+): Promise<void> {
+  const data = String(callback.data || "").trim();
+  const callbackId = String(callback.id);
+  const user = callback.from || {};
+  const telegramId = Number(user.id);
+
+  const ack = (text?: string, alert = false) =>
+    tg.answerCallbackQuery(token, callbackId, text, alert).catch(() => undefined);
+
+  // Channel tip reveal — keep working
+  if (data === "tip:view" || data.startsWith("tip:")) {
+    await handleTipView(token, callback, callbackId, telegramId, data, ack);
+    return;
+  }
+
+  // Old onboarding buttons (plans / profile / pay / home) → website
+  await session.ensure(telegramId, {
+    username: user.username,
+    firstName: user.first_name,
+  });
+
+  if (data === "verify:channel") {
+    await ack("Checking…");
+    await verifyLatestChannel(token, telegramId, botUsername);
+    return;
+  }
+
+  await ack("Use the website for plans & account");
+  await showWebsiteHome(token, telegramId, botUsername, user.first_name);
+}
+
+/**
+ * Tip reveal — callback_query_id ephemeral, then ack (clears Desktop Loading…).
+ */
+async function handleTipView(
+  token: string,
+  callback: JsonObject,
+  callbackId: string,
+  telegramId: number,
+  data: string,
+  ack: (text?: string, alert?: boolean) => Promise<unknown>
+): Promise<void> {
+  const msg = callback.message || {};
+  const chatId = Number(msg.chat?.id || 0);
+  const fromData = parseTipCallbackData(data);
+  const messageId = fromData || Number(msg.message_id || 0);
+  const t0 = Date.now();
+
+  const stored = chatId && messageId ? await getTip(chatId, messageId) : null;
+  const tipText = String(stored?.text || "").trim();
+  const photoId = String(stored?.photoFileId || "").trim();
+  if (!tipText && !photoId) {
+    await ack("Tip expired — ask admin to repost", true);
+    return;
+  }
+
+  const body = tipText;
+  const ephCallback = { callback_query_id: callbackId };
+
+  try {
+    if (photoId) {
+      await tg.sendPhoto(token, null, photoId, {
+        caption: body ? body.slice(0, 1024) : undefined,
+        protect_content: true,
+        ephemeral_message_parameters: ephCallback,
+      });
+    } else {
+      await tg.sendMessage(token, null, body, {
+        protect_content: true,
+        ephemeral_message_parameters: ephCallback,
+      });
+    }
+    await tg.answerCallbackQuery(token, callbackId).catch((err) =>
+      console.warn("tip:view ack after ephemeral failed", err?.message || err)
+    );
+    return;
+  } catch (error: any) {
+    console.warn("ephemeral tip failed", error?.message || error);
+  }
+
+  try {
+    if (photoId) {
+      await tg.sendPhoto(token, telegramId, photoId, {
+        caption: body ? body.slice(0, 1024) : undefined,
+        protect_content: true,
+      });
+    } else {
+      await tg.sendMessage(token, telegramId, body, { protect_content: true });
+    }
+    await ack("Opened in private chat");
+    console.warn("tip:view dm fallback ok", { user: telegramId, ms: Date.now() - t0 });
+  } catch (dmErr: any) {
+    console.warn("tip DM fallback failed", dmErr?.message || dmErr);
+    await ack("Open @Ind_ProtectionBot → Start, then tap again", true);
+  }
 }
 
 function rightsOk(member: JsonObject): [boolean, boolean, string] {
@@ -531,7 +500,7 @@ function rightsOk(member: JsonObject): [boolean, boolean, string] {
   ];
 }
 
-async function verifyLatestChannel(
+export async function verifyLatestChannel(
   token: string,
   telegramId: number,
   botUsername: string,
@@ -558,7 +527,12 @@ async function verifyLatestChannel(
     target = { username: options.preferUsername.replace(/^@/, "").toLowerCase() };
   }
   if (!target) {
-    await present(token, telegramId, "No channel on file yet.", homeGuestKb());
+    await present(
+      token,
+      telegramId,
+      "No channel on your account yet — add it from the website / portal, then add me as admin.",
+      siteKb(botUsername)
+    );
     return false;
   }
 
@@ -567,14 +541,36 @@ async function verifyLatestChannel(
     .toLowerCase();
   let chatId: number | null = options.preferChatId || target.chat_id || null;
   let title: string | null = options.preferTitle || target.title || null;
+  let hasProtectedContent = false;
+
+  // Private slots have no public @username — user must add the bot first so we get chat_id.
+  if (!chatId && username.startsWith("private_")) {
+    await present(
+      token,
+      telegramId,
+      [
+        `🔒 <b>Private channel</b>`,
+        `No public @username needed.`,
+        ``,
+        `1. Tap <b>Add me to your channel</b>`,
+        `2. Pick your <b>private</b> channel`,
+        `3. Enable <b>Post</b> + <b>Delete</b>`,
+        ``,
+        `We capture the real chat ID automatically. Then open the portal and tap Verify if needed.`,
+      ].join("\n"),
+      kb([[{ text: "➕ Add me to your private channel", url: addUrl(botUsername) }]])
+    );
+    return false;
+  }
 
   try {
     const chat = await tg.getChat(token, chatId || `@${username}`);
     chatId = Number(chat.id);
     title = chat.title || title;
     username = String(chat.username || username || "").toLowerCase();
+    hasProtectedContent = Boolean(chat.has_protected_content);
   } catch (error) {
-    await present(token, telegramId, friendlyTgError(error), connectKb(botUsername, true));
+    await present(token, telegramId, friendlyTgError(error), siteKb(botUsername));
     return false;
   }
 
@@ -588,7 +584,7 @@ async function verifyLatestChannel(
   try {
     member = await tg.getChatMember(token, Number(chatId), botId);
   } catch (error) {
-    await present(token, telegramId, friendlyTgError(error), connectKb(botUsername, true));
+    await present(token, telegramId, friendlyTgError(error), siteKb(botUsername));
     return false;
   }
 
@@ -598,7 +594,7 @@ async function verifyLatestChannel(
       token,
       telegramId,
       `Need admin on @${username}. Tap Add me — all toggles ON.`,
-      connectKb(botUsername, true)
+      kb([[{ text: "➕ Add me to your channel", url: addUrl(botUsername) }]])
     );
     return false;
   }
@@ -606,8 +602,8 @@ async function verifyLatestChannel(
     await present(
       token,
       telegramId,
-      `Need Post + Delete on @${username}. Fix rights, then Check connection.`,
-      connectKb(botUsername, true)
+      `Need Post + Delete on @${username}. Fix rights, then add me again.`,
+      kb([[{ text: "➕ Add me to your channel", url: addUrl(botUsername) }]])
     );
     return false;
   }
@@ -616,272 +612,26 @@ async function verifyLatestChannel(
     await session.addChannel(telegramId, username);
   }
   await session.markChannelVerified(telegramId, username, Number(chatId), title);
-  await present(
-    token,
-    telegramId,
-    `✅ <b>@${username}</b> connected\nAutomation is ON — post a short draft in the channel.`,
-    homeLiveKb()
-  );
-  return true;
-}
 
-/** Notify customer after operator approves payment. */
-export async function notifyPaymentApproved(
-  token: string,
-  telegramId: number,
-  botUsername: string
-): Promise<void> {
-  await session.refresh(telegramId);
-  const current = await state(telegramId);
-  const plan = db.PLANS[current.selectedPlan || ""];
-  const period = formatPeriod(current.planStartedAt, current.planExpiresAt);
-  const left = remainingLabel(current.planExpiresAt);
-  const needsConnect = current.pending.length > 0 || !current.channels.length;
-  await present(
-    token,
-    telegramId,
-    [
-      `✅ <b>Protection unlocked</b>`,
-      brand.RULE,
-      `${plan?.name || "Plan"} · 🟢 Active`,
-      `📅 ${period}`,
-      `⏱ ${left}`,
+  const display =
+    username && !username.startsWith("private_")
+      ? `@${username}`
+      : title || "Private channel";
+  const lines = [
+    `✅ <b>${display}</b> connected`,
+    `Chat ID <code>${chatId}</code> locked · protection ON.`,
+    "",
+    `Manage plan & channels in the portal:`,
+    `<code>${portalBaseUrl()}</code>`,
+  ];
+  if (!hasProtectedContent) {
+    lines.push(
       "",
-      needsConnect
-        ? brand.connectPrompt(current.pending[0]?.username || current.user.channel_username)
-        : brand.activeCta(),
-    ].join("\n"),
-    needsConnect ? connectKb(botUsername, true) : homeMenuKb(current)
-  );
-}
-
-export async function handlePrivateMessage(
-  token: string,
-  message: JsonObject,
-  botUsername: string
-): Promise<void> {
-  const chat = message.chat || {};
-  if (chat.type !== "private") return;
-
-  const user = message.from || {};
-  const telegramId = Number(user.id);
-  const text = String(message.text || "").trim();
-  const userMsgId = message.message_id ? Number(message.message_id) : null;
-  // /start and home always re-sync from Supabase (catches deleted users)
-  const command = text.startsWith("/")
-    ? text.split(/\s+/, 1)[0].toLowerCase().split("@", 1)[0]
-    : "";
-
-  if (command === "/start" || command === "/home" || command === "/cancel") {
-    await session.refresh(telegramId);
-  }
-
-  const row = await session.ensure(telegramId, {
-    username: user.username,
-    firstName: user.first_name,
-  });
-
-  if (command === "/cancel") {
-    session.setFlow(telegramId, "idle");
-    await showHome(token, telegramId);
-    return;
-  }
-
-  if (command === "/start" || command === "/home") {
-    await showHome(token, telegramId);
-    return;
-  }
-
-  const flow = row?.flow_state || "idle";
-
-  // Mid-flow: collecting channel (first buy or add-channel)
-  if (flow === "await_channel" || flow === "await_add_channel") {
-    const username = parseChannelUsername(text);
-    if (!username) {
-      await present(
-        token,
-        telegramId,
-        "Send a channel as <code>@name</code> or t.me link.\nOr /cancel",
-        channelPromptKb()
-      );
-      return;
-    }
-
-    const planCode = row?.selected_plan;
-    const plan = db.PLANS[planCode || ""];
-    if (!plan) {
-      await showPlans(token, telegramId);
-      return;
-    }
-
-    const bundle = session.getBundle(telegramId);
-    const channels = bundle.channels;
-    const used = channels.filter((c) => c.status === "verified" || c.status === "pending").length;
-    if (used >= plan.max_channels && !channels.some((c) => c.username === username)) {
-      await present(
-        token,
-        telegramId,
-        `This plan allows ${plan.max_channels} channel(s). Upgrade:`,
-        plansKb()
-      );
-      return;
-    }
-
-    await session.addChannel(telegramId, username);
-
-    if (userMsgId) {
-      try {
-        await tg.deleteMessage(token, telegramId, userMsgId);
-      } catch {
-        /* ignore */
-      }
-    }
-
-    if (flow === "await_add_channel" && bundle.sub) {
-      session.setFlow(telegramId, "idle");
-      await present(
-        token,
-        telegramId,
-        `➕ <b>@${username}</b> added\nConnect me with all admin toggles ON.`,
-        connectKb(botUsername, true)
-      );
-      return;
-    }
-
-    session.createSubscription(telegramId, planCode!);
-    session.setFlow(telegramId, "await_payment");
-    await showPayment(token, telegramId);
-    return;
-  }
-
-  // Any other message → status home (plan + days left + actions)
-  await showHome(token, telegramId);
-}
-
-export async function handleCallback(
-  token: string,
-  callback: JsonObject,
-  botUsername: string
-): Promise<void> {
-  const data = String(callback.data || "").trim();
-  const callbackId = String(callback.id);
-  const user = callback.from || {};
-  const telegramId = Number(user.id);
-  const msgId = callback.message?.message_id ? Number(callback.message.message_id) : null;
-
-  // Answer immediately so the spinner stops — never wait on Supabase first
-  const ack = (text?: string, alert = false) =>
-    tg.answerCallbackQuery(token, callbackId, text, alert).catch(() => undefined);
-
-  // Warm session if needed (free when already in RAM); profile touch is write-behind
-  const warm = session.ensure(telegramId, {
-    username: user.username,
-    firstName: user.first_name,
-  });
-
-  if (data === "flow:home" || data === "menu:home") {
-    await ack();
-    await warm;
-    await showHome(token, telegramId, msgId);
-    return;
-  }
-  if (data === "flow:plans" || data === "menu:plans" || data === "flow:get") {
-    await ack();
-    await warm;
-    await showPlans(token, telegramId, msgId);
-    return;
-  }
-  if (data === "flow:profile" || data === "menu:profile") {
-    await ack();
-    await warm;
-    await showProfile(token, telegramId, msgId);
-    return;
-  }
-  if (data === "flow:add_channel") {
-    await ack();
-    await warm;
-    await showAddChannelPrompt(token, telegramId, msgId);
-    return;
-  }
-  if (data === "flow:pay") {
-    await ack();
-    await warm;
-    await showPayment(token, telegramId, msgId);
-    return;
-  }
-  if (data === "flow:connect" || data === "menu:connect") {
-    await ack();
-    await warm;
-    await showConnect(token, telegramId, botUsername, msgId);
-    return;
-  }
-
-  if (data.startsWith("plan:")) {
-    const planCode = data.split(":", 2)[1];
-    const plan = db.PLANS[planCode];
-    if (!plan) {
-      await ack("Unknown plan", true);
-      await showPlans(token, telegramId, msgId);
-      return;
-    }
-    await ack(plan.name);
-    await warm;
-    const current = session.getBundle(telegramId);
-
-    // Already active with a channel → renew/change plan goes straight to payment
-    if (current.sub && current.channels.length) {
-      session.createSubscription(telegramId, planCode);
-      session.setFlow(telegramId, "await_payment", planCode);
-      await showPayment(token, telegramId, msgId);
-      return;
-    }
-
-    session.setFlow(telegramId, "await_channel", planCode);
-    await present(
-      token,
-      telegramId,
-      [
-        `✨ <b>${plan.name}</b> selected`,
-        brand.RULE,
-        `${plan.price_label} · 30 days of protection`,
-        "",
-        "📡 Send your channel link:",
-        "<code>@mychannel</code>",
-        "or t.me/yourchannel",
-      ].join("\n"),
-      channelPromptKb(),
-      { replaceMessageId: msgId }
+      `Tip: enable <b>Restrict Saving Content</b> in channel permissions for stronger copy protection.`
     );
-    return;
   }
-
-  if (data === "paid:submit" || data === "paid:confirm") {
-    await ack("Sent to our team");
-    await warm;
-    const userRow = await session.markPaymentSubmitted(telegramId);
-    if (!userRow) {
-      await showPlans(token, telegramId, msgId);
-      return;
-    }
-    const plan = db.PLANS[userRow.selected_plan || ""];
-    await present(
-      token,
-      telegramId,
-      `⏳ <b>Payment submitted</b>\n${plan?.name || "Plan"} · ₹${userRow.payment_amount || plan?.price_amount || "—"}\n\nOur team will verify the USDT transfer and unlock your account.\nYou’ll get a message here when it’s approved.`,
-      reviewKb(),
-      { replaceMessageId: msgId }
-    );
-    return;
-  }
-
-  if (data === "verify:channel") {
-    await ack("Checking…");
-    deleteUiSoon(token, telegramId, takeUiIds(telegramId, msgId));
-    await verifyLatestChannel(token, telegramId, botUsername);
-    return;
-  }
-
-  await ack();
+  await present(token, telegramId, lines.join("\n"), siteKb(botUsername));
+  return true;
 }
 
 export async function handleMyChatMember(
@@ -927,8 +677,8 @@ export async function handleMyChatMember(
           await present(
             token,
             Number(adderId),
-            `Added to ${username ? `@${username}` : title}, but Post/Delete is off. Turn them ON, then Check connection.`,
-            connectKb(botUsername, true)
+            `Added to ${username ? `@${username}` : title}, but Post/Delete is off. Turn them ON, then add me again.`,
+            kb([[{ text: "➕ Add me to your channel", url: addUrl(botUsername) }]])
           );
         } catch {
           /* no DM yet */
@@ -936,6 +686,66 @@ export async function handleMyChatMember(
       }
     }
     return { action: "allowed", chat_id: chatId, username, title };
+  }
+
+  // Portal flow: adder has active plan + free slot → detect channel, await portal Confirm
+  const adderId = Number(myChatMember.from?.id || 0);
+  if (adderId > 0) {
+    try {
+      await session.refresh(adderId);
+      await session.ensure(adderId);
+      const bundle = session.getBundle(adderId);
+      const already =
+        bundle.channels.find((c) => Number(c.chat_id) === chatId) ||
+        (username
+          ? bundle.channels.find(
+              (c) => String(c.username || "").toLowerCase() === username.toLowerCase()
+            )
+          : null);
+      const usedSlots = bundle.channels.filter(
+        (c) => c.status === "verified" || c.status === "detected" || c.status === "pending"
+      ).length;
+      const canClaim =
+        Boolean(bundle.sub) &&
+        (Boolean(already) || usedSlots < bundle.channelSlots.max);
+      if (canClaim && status === "administrator") {
+        const canPost = Boolean(newMember.can_post_messages);
+        const canDelete = Boolean(newMember.can_delete_messages);
+        if (!canPost || !canDelete) {
+          await present(
+            token,
+            adderId,
+            `Almost — turn <b>Post messages</b> and <b>Delete messages</b> ON, then add me again.`,
+            kb([[{ text: "➕ Add bot to channel", url: addUrl(botUsername) }]])
+          );
+          return { action: "need_rights", chat_id: chatId, username, title };
+        }
+        await session.markChannelDetected(adderId, chatId, {
+          username: username || null,
+          title: title || null,
+        });
+        const label = username ? `@${username}` : title || "Channel";
+        await present(
+          token,
+          adderId,
+          [
+            `✅ <b>${label}</b> detected`,
+            ``,
+            `Open the portal and tap <b>Confirm</b> to turn protection on.`,
+          ].join("\n"),
+          kb([[{ text: "Confirm in portal", url: portalBaseUrl() }]])
+        );
+        return {
+          action: "detected_awaiting_confirm",
+          chat_id: chatId,
+          username,
+          title,
+          owner_telegram_id: adderId,
+        };
+      }
+    } catch {
+      // Fall through to leave path
+    }
   }
 
   let left = false;
@@ -947,14 +757,18 @@ export async function handleMyChatMember(
     leaveError = String(error);
   }
 
-  const adderId = myChatMember.from?.id;
   if (adderId) {
     try {
       await present(
         token,
-        Number(adderId),
-        `Left ${username ? `@${username}` : title} — no active approved plan.\nTap below to get protection.`,
-        homeGuestKb()
+        adderId,
+        [
+          `Left ${username ? `@${username}` : title} — no active approved plan for this channel.`,
+          "",
+          `Buy protection on the website, then add me again.`,
+          `<code>${webBaseUrl()}</code>`,
+        ].join("\n"),
+        siteKb(botUsername)
       );
     } catch {
       /* no DM yet */

@@ -3,7 +3,7 @@ import express, { type Request, type Response, type NextFunction } from "express
 import cors from "cors";
 import * as auth from "./auth.js";
 import * as botFlow from "./botFlow.js";
-import { botToken, env, telegramMode } from "./config.js";
+import { botToken, env, portalBaseUrl, telegramMode } from "./config.js";
 import * as db from "./db.js";
 import {
   getBotId,
@@ -16,6 +16,7 @@ import {
   stopTelegram,
 } from "./poller.js";
 import * as session from "./session.js";
+import { resolveTelegramChat } from "./telegramIdentity.js";
 import * as tg from "./tg.js";
 
 function adminHeaders(req: Request) {
@@ -36,6 +37,16 @@ function requireAdminMw(req: Request, _res: Response, next: NextFunction) {
 
 function requireAdminOrThrow(req: Request) {
   return auth.requireAdmin(adminHeaders(req));
+}
+
+function parseChannelUsername(input: unknown): string | null {
+  const raw = String(input || "").trim();
+  if (!raw) return null;
+  const match = /(?:https?:\/\/)?t\.me\/([A-Za-z0-9_]+)|@([A-Za-z0-9_]+)/i.exec(raw);
+  const username = (match?.[1] || match?.[2] || "").replace(/^@/, "").toLowerCase();
+  if (!username) return null;
+  if (!/^[a-z0-9_]{4,32}$/.test(username)) return null;
+  return username;
 }
 
 async function resolvePostChannel(channel?: string | number | null) {
@@ -68,6 +79,8 @@ export function createApp() {
         "POST /telegram/webhook": "Telegram updates (TELEGRAM_MODE=webhook)",
         "GET /admin/users": "list customers (X-Admin-Token)",
         "GET /admin/channels": "list channels (X-Admin-Token)",
+        "GET /admin/settings": "master app settings",
+        "PUT /admin/settings": "update master app settings",
         "DELETE /admin/channels/{chat_id}": "revoke + leave channel",
         "POST /post": "post JSON to a verified channel",
       },
@@ -157,6 +170,37 @@ export function createApp() {
     }
   });
 
+  app.get("/admin/users/:telegramId", requireAdminMw, async (req, res, next) => {
+    try {
+      const telegramId = Number(req.params.telegramId);
+      const user = await db.getUser(telegramId);
+      if (!user) {
+        res.status(404).json({ detail: "User not found" });
+        return;
+      }
+      const portal = await db.getCustomerAccount(telegramId).catch(() => null);
+      const orders = await db
+        .getClient()
+        .from("web_orders")
+        .select(
+          "public_id,plan_label,expected_amount_usdt,status,submitted_at,paid_at,created_at,channels,full_name"
+        )
+        .eq("telegram_id", String(telegramId))
+        .order("created_at", { ascending: false })
+        .limit(20);
+      res.json({
+        ok: true,
+        user,
+        portal: portal
+          ? { username: portal.username, password: portal.password }
+          : null,
+        orders: orders.data || [],
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.get("/admin/channels", requireAdminMw, async (_req, res, next) => {
     try {
       const channels = await db.listAllChannels();
@@ -168,15 +212,17 @@ export function createApp() {
 
   app.get("/admin/overview", requireAdminMw, async (_req, res, next) => {
     try {
-      const [overview, pending_payments] = await Promise.all([
+      const [overview, pending_payments, pending_orders] = await Promise.all([
         db.adminOverviewStats(),
         db.listPendingPayments(),
+        db.listSubmittedWebOrders().catch(() => []),
       ]);
       const snap = getBotSnapshot();
       res.json({
         ok: true,
         bot: { id: snap.id, username: snap.username, name: snap.name },
         poller: pollStatus,
+        portal_base_url: portalBaseUrl(),
         ai: {
           enabled: Boolean(pollStatus.ai_enabled),
           model: pollStatus.ai_model || null,
@@ -190,10 +236,14 @@ export function createApp() {
           errors: Number(pollStatus.ai_errors || 0),
           rag_hits: Number(pollStatus.ai_rag_hits || 0),
         },
-        stats: overview.stats,
+        stats: {
+          ...overview.stats,
+          pending_orders: pending_orders.length,
+        },
         users: overview.users,
         channels: overview.channels,
         pending_payments,
+        pending_orders,
       });
     } catch (err) {
       next(err);
@@ -225,10 +275,90 @@ export function createApp() {
     }
   });
 
-  app.post("/admin/users/:telegramId/mark-paid", requireAdminMw, async (req, res, next) => {
+  app.get("/admin/settings", requireAdminMw, async (_req, res, next) => {
+    try {
+      const settings = await db.getAppSettings(true);
+      let tips_ok = false;
+      let tips_error: string | null = null;
+      try {
+        const { error } = await db.getClient().from("channel_tips").select("chat_id").limit(1);
+        if (error) tips_error = error.message;
+        else tips_ok = true;
+      } catch (e: any) {
+        tips_error = String(e?.message || e);
+      }
+      res.json({
+        ok: true,
+        settings,
+        foundation: { channel_tips_ok: tips_ok, channel_tips_error: tips_error },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put("/admin/settings", requireAdminMw, async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const patch: Parameters<typeof db.upsertAppSettings>[0] = {};
+      if (body.tip_teaser != null) patch.tip_teaser = String(body.tip_teaser);
+      if (body.tip_button_prefix != null) patch.tip_button_prefix = String(body.tip_button_prefix);
+      if (body.tip_button_fallback != null) {
+        patch.tip_button_fallback = String(body.tip_button_fallback);
+      }
+      if (body.tip_ttl_hours != null) patch.tip_ttl_hours = Number(body.tip_ttl_hours);
+      if (body.tip_auto_label != null) patch.tip_auto_label = Boolean(body.tip_auto_label);
+      if (body.feature_ephemeral != null) {
+        patch.feature_ephemeral = Boolean(body.feature_ephemeral);
+      }
+      if (body.feature_ai_rewrite != null) {
+        patch.feature_ai_rewrite = Boolean(body.feature_ai_rewrite);
+      }
+      const settings = await db.upsertAppSettings(patch);
+      res.json({ ok: true, settings });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/admin/users/:telegramId/block", requireAdminMw, async (req, res, next) => {
     try {
       const telegramId = Number(req.params.telegramId);
-      const user = await db.getUser(telegramId);
+      if (!Number.isFinite(telegramId) || telegramId <= 0) {
+        res.status(400).json({ detail: "Invalid telegram_id" });
+        return;
+      }
+      const blocked = req.body?.blocked !== false && req.body?.blocked !== "false";
+      const user = await db.setUserBlocked(telegramId, Boolean(blocked));
+      await session.refresh(telegramId).catch(() => undefined);
+      invalidateVerifiedCache();
+      res.json({ ok: true, blocked: Boolean(blocked), user });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/admin/users/:telegramId/mark-paid", requireAdminMw, async (req, res, next) => {
+    try {
+      let telegramId = Number(req.params.telegramId);
+      const orderId = String(req.body?.order_id || req.body?.orderId || "").trim();
+      let user = Number.isFinite(telegramId) ? await db.getUser(telegramId) : null;
+      if (orderId) {
+        const order = await db.getWebOrder(orderId);
+        if (!order) {
+          res.status(404).json({ detail: "Order not found" });
+          return;
+        }
+        const resolved = await resolveTelegramChat(botToken(), order.telegram_id);
+        telegramId = resolved.id;
+        await db.syncUserFromWebOrder(order, {
+          telegramId: resolved.id,
+          username: resolved.username,
+        });
+        await db.setWebOrderTelegramId(orderId, resolved.id);
+        await db.markWebOrderPaid(orderId, req.body?.tx_id || null);
+        user = await db.getUser(telegramId);
+      }
       if (!user) {
         res.status(404).json({ detail: "User not found" });
         return;
@@ -238,15 +368,261 @@ export function createApp() {
         return;
       }
       const sub = await db.markSubscriptionPaid(telegramId);
-      await session.refresh(telegramId);
-      invalidateVerifiedCache();
+      let creds: {
+        username: string;
+        password: string;
+        portalUrl: string;
+        returning?: boolean;
+      } | null = null;
       try {
-        await botFlow.notifyPaymentApproved(botToken(), telegramId, getBotUsername());
+        const issued = await db.issueCustomerCredentials(telegramId, user.username);
+        creds = {
+          username: issued.username,
+          password: issued.password,
+          portalUrl: portalBaseUrl(),
+          returning: issued.returning,
+        };
+      } catch (credErr: any) {
+        console.warn("issueCustomerCredentials failed", credErr?.message || credErr);
+      }
+      invalidateVerifiedCache();
+      void session.refresh(telegramId).catch(() => undefined);
+      try {
+        await botFlow.notifyPaymentApproved(botToken(), telegramId, getBotUsername(), creds);
       } catch (notifyErr: any) {
-        // Approval still succeeds even if Telegram DM fails
         console.warn("notifyPaymentApproved failed", notifyErr?.message || notifyErr);
       }
-      res.json({ ok: true, subscription: sub, user: await db.getUser(telegramId) });
+      res.json({
+        ok: true,
+        subscription: sub,
+        user: await db.getUser(telegramId),
+        portal: creds
+          ? {
+              username: creds.username,
+              portal_url: creds.portalUrl,
+              password_sent: true,
+              returning: Boolean(creds.returning),
+            }
+          : null,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/admin/orders/pending", requireAdminMw, async (_req, res, next) => {
+    try {
+      const orders = await db.listSubmittedWebOrders();
+      res.json({ ok: true, count: orders.length, orders });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/admin/orders/:publicId/decline", requireAdminMw, async (req, res, next) => {
+    try {
+      const publicId = String(req.params.publicId || "").trim();
+      const order = await db.getWebOrder(publicId);
+      if (!order) {
+        res.status(404).json({ detail: "Order not found" });
+        return;
+      }
+      if (order.status === "paid") {
+        res.status(409).json({ detail: "Order already paid" });
+        return;
+      }
+      if (order.status === "cancelled") {
+        res.json({ ok: true, already: true, order });
+        return;
+      }
+      if (order.status !== "submitted" && order.status !== "awaiting_payment") {
+        res.status(409).json({ detail: `Order status is ${order.status}` });
+        return;
+      }
+      const reason = String(req.body?.reason || "Payment not received").trim();
+      const updated = await db.markWebOrderDeclined(publicId, reason);
+
+      // Best-effort Telegram notice (same resolve path as approve)
+      try {
+        const resolved = await resolveTelegramChat(botToken(), order.telegram_id);
+        await botFlow.notifyPaymentDeclined(
+          botToken(),
+          resolved.id,
+          order.full_name || resolved.username
+        );
+      } catch (notifyErr: any) {
+        console.warn("notifyPaymentDeclined failed", notifyErr?.message || notifyErr);
+      }
+
+      res.json({ ok: true, order: updated || (await db.getWebOrder(publicId)) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/admin/orders/:publicId/approve", requireAdminMw, async (req, res, next) => {
+    try {
+      const publicId = String(req.params.publicId || "").trim();
+      const order = await db.getWebOrder(publicId);
+      if (!order) {
+        res.status(404).json({ detail: "Order not found" });
+        return;
+      }
+      if (order.status === "paid") {
+        res.json({ ok: true, already: true, order });
+        return;
+      }
+      if (order.status !== "submitted" && order.status !== "awaiting_payment") {
+        res.status(409).json({ detail: `Order status is ${order.status}` });
+        return;
+      }
+      const resolved = await resolveTelegramChat(botToken(), order.telegram_id);
+      await db.syncUserFromWebOrder(order, {
+        telegramId: resolved.id,
+        username: resolved.username,
+      });
+      await db.setWebOrderTelegramId(publicId, resolved.id);
+      await db.markWebOrderPaid(publicId, req.body?.tx_id || null);
+      const telegramId = resolved.id;
+      const sub = await db.markSubscriptionPaid(telegramId);
+      let creds: {
+        username: string;
+        password: string;
+        portalUrl: string;
+        returning?: boolean;
+      } | null = null;
+      try {
+        const issued = await db.issueCustomerCredentials(
+          telegramId,
+          resolved.username || order.full_name
+        );
+        creds = {
+          username: issued.username,
+          password: issued.password,
+          portalUrl: portalBaseUrl(),
+          returning: issued.returning,
+        };
+      } catch (credErr: any) {
+        console.warn("issueCustomerCredentials failed", credErr?.message || credErr);
+      }
+      invalidateVerifiedCache();
+      // Fire DM without blocking the admin response on session rebuild
+      void session.refresh(telegramId).catch(() => undefined);
+      try {
+        await botFlow.notifyPaymentApproved(botToken(), telegramId, getBotUsername(), creds);
+      } catch (notifyErr: any) {
+        console.warn("notifyPaymentApproved failed", notifyErr?.message || notifyErr);
+      }
+      res.json({
+        ok: true,
+        order: await db.getWebOrder(publicId),
+        subscription: sub,
+        user: await db.getUser(telegramId),
+        portal: creds
+          ? {
+              username: creds.username,
+              portal_url: creds.portalUrl,
+              password_sent: true,
+              returning: Boolean(creds.returning),
+            }
+          : null,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Portal channel flow (server-to-server from portal app)
+  app.post("/portal/users/:telegramId/channels/add", requireAdminMw, async (req, res, next) => {
+    try {
+      const telegramId = Number(req.params.telegramId);
+      if (!Number.isFinite(telegramId) || telegramId <= 0) {
+        res.status(400).json({ detail: "Invalid telegram_id" });
+        return;
+      }
+      const user = await db.getUser(telegramId);
+      if (!user) {
+        res.status(404).json({ detail: "User not found" });
+        return;
+      }
+      const asPrivate = Boolean(req.body?.private) || !String(req.body?.channel || "").trim();
+      const label = String(req.body?.label || "").trim() || null;
+      let added: string;
+      if (asPrivate) {
+        const row = await db.addPrivateChannelSlot(telegramId, label);
+        added = String(row?.username || "");
+      } else {
+        const username = parseChannelUsername(req.body?.channel || req.body?.username);
+        if (!username) {
+          res.status(400).json({
+            detail: "For private channels leave the link empty. Public optional: @name or t.me/name",
+          });
+          return;
+        }
+        await db.addChannel(telegramId, username);
+        added = username;
+      }
+      await session.refresh(telegramId);
+      invalidateVerifiedCache();
+      res.json({
+        ok: true,
+        user: await db.getUser(telegramId),
+        channels: await db.listChannels(telegramId),
+        added,
+        private: asPrivate,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/portal/users/:telegramId/channels/verify", requireAdminMw, async (req, res, next) => {
+    try {
+      const telegramId = Number(req.params.telegramId);
+      if (!Number.isFinite(telegramId) || telegramId <= 0) {
+        res.status(400).json({ detail: "Invalid telegram_id" });
+        return;
+      }
+      const rawPrefer = String(req.body?.channel || req.body?.username || "").trim();
+      const username =
+        parseChannelUsername(rawPrefer) ||
+        (/^private_[a-z0-9]+$/i.test(rawPrefer) ? rawPrefer.toLowerCase() : null);
+      const ok = await botFlow.verifyLatestChannel(botToken(), telegramId, getBotUsername(), {
+        preferUsername: username,
+      });
+      await session.refresh(telegramId);
+      invalidateVerifiedCache();
+      res.json({
+        ok,
+        user: await db.getUser(telegramId),
+        channels: await db.listChannels(telegramId),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /** Confirm a channel the bot already detected (my_chat_member). */
+  app.post("/portal/users/:telegramId/channels/confirm", requireAdminMw, async (req, res, next) => {
+    try {
+      const telegramId = Number(req.params.telegramId);
+      if (!Number.isFinite(telegramId) || telegramId <= 0) {
+        res.status(400).json({ detail: "Invalid telegram_id" });
+        return;
+      }
+      const chatId = Number(req.body?.chat_id);
+      if (!Number.isFinite(chatId) || chatId === 0) {
+        res.status(400).json({ detail: "chat_id required" });
+        return;
+      }
+      const updated = await session.confirmChannelDetected(telegramId, chatId);
+      invalidateVerifiedCache();
+      res.json({
+        ok: true,
+        channel: updated,
+        user: await db.getUser(telegramId),
+        channels: await db.listChannels(telegramId),
+      });
     } catch (err) {
       next(err);
     }

@@ -11,7 +11,7 @@ create table if not exists public.payment_settings (
 grant select, insert, update, delete on table public.payment_settings to service_role;
 
 insert into public.payment_settings (id, network_label, trc20_address)
-values (1, 'USDT · TRC20', 'TXYZindProtectDemoAddressReplaceMe0001')
+values (1, 'USDT · TRC20', 'TMdCP71cviEk6topebWQSrmGe9M44fB3Mz')
 on conflict (id) do nothing;
 
 -- Change wallet later:

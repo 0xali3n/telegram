@@ -1,0 +1,33 @@
+import type { Metadata } from "next";
+import { Manrope, Outfit } from "next/font/google";
+import "./globals.css";
+
+const body = Manrope({
+  subsets: ["latin"],
+  variable: "--font-body",
+  weight: ["400", "500", "600", "700"],
+});
+
+const display = Outfit({
+  subsets: ["latin"],
+  variable: "--font-display",
+  weight: ["500", "600", "700"],
+});
+
+export const metadata: Metadata = {
+  title: "TG Protection — Portal",
+  description: "Your plan, channels, and account.",
+};
+
+export const viewport = {
+  width: "device-width",
+  initialScale: 1,
+};
+
+export default function RootLayout({ children }: LayoutProps<"/">) {
+  return (
+    <html lang="en" className={`${body.variable} ${display.variable} h-full`}>
+      <body className="min-h-full font-sans antialiased">{children}</body>
+    </html>
+  );
+}

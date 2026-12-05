@@ -1,37 +1,37 @@
 /**
- * Ind Protection — Telegram copy & branding (HTML parse_mode).
+ * TG Protection — Telegram copy & branding (HTML parse_mode).
  * Sports / news / analysis only — no betting funnels.
  */
 
-export const BRAND_NAME = "Ind Protection";
+export const BRAND_NAME = "TG Protection";
+
+/** Matches website tagline. */
+export const TAGLINE = "Protect your channel. Stay online.";
 
 /** Thin rule that reads clean in Telegram. */
 export const RULE = "──────────────";
 
 export const BOT_SHORT_DESCRIPTION =
-  "🛡 Protect your Telegram channel — clean posts, your tagline, draft removed.";
+  "🛡 Channel protection — manage plans on the website; this bot guards your posts.";
 
 export const BOT_DESCRIPTION = [
-  "Ind Protection keeps your sports & news channels safe and on-brand.",
+  "TG Protection keeps your sports & news channels safe and on-brand.",
   "",
-  "You write a short draft → we publish a clean post with your tagline → the draft is removed.",
-  "",
-  "Built for channel owners who want control, not clutter.",
+  "Buy and manage your plan on the website. This bot protects your channel and sends your portal login after payment is approved.",
 ].join("\n");
 
 export const BOT_COMMANDS = [
-  { command: "start", description: "🛡 Open Ind Protection" },
-  { command: "cancel", description: "Cancel current step" },
+  { command: "start", description: "Open website & portal links" },
 ];
 
 /** Hero block shown on home / any chat. */
 export function heroBanner(compact = false): string {
   if (compact) {
-    return [`🛡 <b>${BRAND_NAME}</b>`, `<i>Your channel. Guarded.</i>`].join("\n");
+    return [`🛡 <b>${BRAND_NAME}</b>`, `<i>${TAGLINE}</i>`].join("\n");
   }
   return [
     `🛡 <b>${BRAND_NAME}</b>`,
-    `<i>Armor for your Telegram channel</i>`,
+    `<i>${TAGLINE}</i>`,
     RULE,
     "We help you keep it <b>safe</b>, <b>clean</b>, and <b>on-brand</b>.",
     "",
@@ -120,15 +120,24 @@ export function paymentCaption(opts: {
 }
 
 export function connectPrompt(username?: string | null): string {
-  const target = username ? `@${username}` : "your channel";
+  const isPrivate = !username || String(username).startsWith("private_");
+  if (isPrivate) {
+    return [
+      "🔗 <b>Connect your private channel</b>",
+      RULE,
+      "No public @username needed.",
+      "Add me as admin with <b>Post</b> + <b>Delete</b> ON — we capture the real chat ID automatically.",
+      "Then finish in the user portal (Prepare slot → Add bot → Verify).",
+    ].join("\n");
+  }
   return [
     "🔗 <b>Connect your channel</b>",
     RULE,
-    `Add me to <b>${target}</b> with <b>all admin toggles ON</b>.`,
-    "I need Post + Delete so I can publish cleanly and remove drafts.",
+    `Add me to <b>@${username}</b> with <b>Post</b> + <b>Delete</b> ON.`,
+    "We lock the chat ID and turn protection on.",
   ].join("\n");
 }
 
 /** Default footer stamped on channel posts (override via ECHO_SUFFIX). */
-export const DEFAULT_ECHO_SUFFIX = "\n\n🛡 Ind Protection";
-export const DEFAULT_ECHO_MARKER = "🛡 Ind Protection";
+export const DEFAULT_ECHO_SUFFIX = `\n\n🛡 ${BRAND_NAME}`;
+export const DEFAULT_ECHO_MARKER = `🛡 ${BRAND_NAME}`;

@@ -1,8 +1,8 @@
 /**
- * Lightweight keyword scan — catches betting/scam leftovers after AI rewrite.
+ * Lightweight keyword scan — betting/scam leftovers + Indian tipster / online-book Hinglish.
  */
 const RISK_RE =
-  /\b(odds?|betting|bet\b|bookie|bookmaker|casino|gambling|satta|aviator|crash\s*game|sure\s*shot|locked\s*odds|vip\s*(group|tips?|signals?)|promo\s*code|deposit|withdraw(al)?|upi\s*deposit|guaranteed\s*returns?|prediction\s*market|mirror\s*site|dm\s*["']?vip)\b/i;
+  /(?:\b(?:odds?|betting|bets?|bookie|bookmaker|casino|gambling|satta|aviator|crash\s*game|sure\s*shot|locked\s*odds|vip\s*(?:group|tips?|signals?)|promo\s*code|deposit|withdraw(?:al)?|upi\s*deposit|guaranteed\s*returns?|prediction\s*market|mirror\s*site|dm\s*["']?vip|free\s*bet|risk[-\s]?free|matched\s*deposit|download\s*(?:apk|app)|referral\s*code|won\s*[₹$€]?\s*\d+|jackpot|khao\s*bindas|bindas|rate\s*hai|entry\s*kro|limit\s*(?:loss|hai)|\d{2,3}\s*p)\b|will\s*win\.{2,}|\bonline\s*book\b|\blotus\s*book\b|\bbonus\s+on\s+(?:new\s+)?id\b|\bevery\s+refill\b|\bminimum\s+id\b|\bnew\s+id\b|\brefill\b|wa\.link\/|lotus\d*\.club)/i;
 
 export function riskHits(text: string): string[] {
   const t = text || "";

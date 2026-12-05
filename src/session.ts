@@ -60,7 +60,9 @@ export function bundleFrom(user: UserRow | null) {
       }
     : null;
   const plan = db.PLANS[user?.selected_plan || ""] || null;
-  const slotUsed = channels.filter((c) => c.status === "verified" || c.status === "pending").length;
+  const slotUsed = channels.filter((c) =>
+    ["verified", "detected", "pending"].includes(String(c.status || ""))
+  ).length;
   return {
     user: user || ({} as UserRow),
     channels,
@@ -258,6 +260,28 @@ export async function markPaymentSubmitted(telegramId: number) {
   const row = await db.markPaymentSubmitted(telegramId);
   if (row) users.set(telegramId, row);
   return row || users.get(telegramId) || null;
+}
+
+export async function markChannelDetected(
+  telegramId: number,
+  chatId: number,
+  opts?: { username?: string | null; title?: string | null }
+) {
+  const updated = await db.markChannelDetected(telegramId, chatId, opts);
+  await reloadKeepingLocal(telegramId);
+  return updated;
+}
+
+export async function confirmChannelDetected(telegramId: number, chatId: number) {
+  const updated = await db.confirmChannelDetected(telegramId, chatId);
+  await reloadKeepingLocal(telegramId);
+  const user = users.get(telegramId);
+  if (user) {
+    user.flow_state = "idle";
+    user.updated_at = new Date().toISOString();
+  }
+  void db.setFlow(telegramId, "idle").catch(() => undefined);
+  return updated;
 }
 
 export async function markChannelVerified(

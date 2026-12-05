@@ -9,6 +9,8 @@
     "start": "tsx src/index.ts",
     "create-operator": "tsx scripts/create-operator.ts",
     "index-policy": "tsx scripts/index-policy.ts",
+    "web": "npm --prefix web run dev",
+    "portal": "npm --prefix portal run dev",
     "admin": "npm --prefix admin run dev"
   },
   "dependencies": {

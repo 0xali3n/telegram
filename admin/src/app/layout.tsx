@@ -1,32 +1,33 @@
 import type { Metadata } from "next";
-import { Figtree, Syne } from "next/font/google";
+import { Manrope, Outfit } from "next/font/google";
 import "./globals.css";
 
-const body = Figtree({
+const body = Manrope({
   subsets: ["latin"],
   variable: "--font-body",
+  weight: ["400", "500", "600", "700"],
 });
 
-const display = Syne({
+const display = Outfit({
   subsets: ["latin"],
   variable: "--font-display",
+  weight: ["500", "600", "700"],
 });
 
 export const metadata: Metadata = {
-  title: "Ind Protection Admin",
-  description: "Operator console for Ind Protection Telegram SaaS",
+  title: "TG Protection — Admin",
+  description: "Approve payments and manage customers.",
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export const viewport = {
+  width: "device-width",
+  initialScale: 1,
+};
+
+export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en">
-      <body className={`${body.variable} ${display.variable} font-sans antialiased`}>
-        {children}
-      </body>
+    <html lang="en" className={`${body.variable} ${display.variable} h-full`}>
+      <body className="min-h-full font-sans antialiased">{children}</body>
     </html>
   );
 }

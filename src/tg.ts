@@ -1,11 +1,30 @@
 import { botToken, echoEnabled, echoMarker, echoSuffix } from "./config.js";
 
-async function apiCall(token: string, method: string, payload: Record<string, unknown> = {}) {
-  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+async function apiCall(
+  token: string,
+  method: string,
+  payload: Record<string, unknown> = {},
+  opts: { timeoutMs?: number } = {}
+) {
+  const timeoutMs = opts.timeoutMs ?? 8_000;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+  } catch (err: any) {
+    if (err?.name === "AbortError") {
+      throw new Error(`Telegram ${method}: timed out after ${timeoutMs}ms`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   const body = (await res.json()) as { ok: boolean; result?: unknown; description?: string };
   if (!res.ok || !body.ok) {
     throw new Error(`Telegram ${method}: ${body.description || res.status}`);
@@ -21,19 +40,34 @@ export async function getMe(token: string) {
 
 export async function sendMessage(
   token: string,
-  chatId: string | number,
+  chatId: string | number | null | undefined,
   text: string,
-  opts: { reply_markup?: unknown; parse_mode?: string } = {}
+  opts: {
+    reply_markup?: unknown;
+    parse_mode?: string;
+    protect_content?: boolean;
+    /** Private-to-one-user reply (Bot API ephemeral). chat_id optional when answering a callback. */
+    ephemeral_message_parameters?: {
+      callback_query_id?: string;
+      receiver_user_id?: number;
+      replace_callback_query_message?: boolean;
+    };
+  } = {}
 ) {
   const t = text.trim();
   if (!t) throw new Error("text is empty");
   const payload: Record<string, unknown> = {
-    chat_id: chatId,
     text: t,
     disable_web_page_preview: true,
   };
+  // chat_id optional for ephemeral callback replies
+  if (chatId != null && chatId !== "") payload.chat_id = chatId;
   if (opts.reply_markup) payload.reply_markup = opts.reply_markup;
   if (opts.parse_mode) payload.parse_mode = opts.parse_mode;
+  if (opts.protect_content) payload.protect_content = true;
+  if (opts.ephemeral_message_parameters) {
+    payload.ephemeral_message_parameters = opts.ephemeral_message_parameters;
+  }
   return apiCall(token, "sendMessage", payload);
 }
 
@@ -57,14 +91,29 @@ export async function editMessageText(
 
 export async function sendPhoto(
   token: string,
-  chatId: string | number,
+  chatId: string | number | null | undefined,
   photo: string,
-  opts: { caption?: string; reply_markup?: unknown; parse_mode?: string } = {}
+  opts: {
+    caption?: string;
+    reply_markup?: unknown;
+    parse_mode?: string;
+    protect_content?: boolean;
+    ephemeral_message_parameters?: {
+      callback_query_id?: string;
+      receiver_user_id?: number;
+      replace_callback_query_message?: boolean;
+    };
+  } = {}
 ) {
-  const payload: Record<string, unknown> = { chat_id: chatId, photo };
+  const payload: Record<string, unknown> = { photo };
+  if (chatId != null && chatId !== "") payload.chat_id = chatId;
   if (opts.caption) payload.caption = opts.caption;
   if (opts.reply_markup) payload.reply_markup = opts.reply_markup;
   if (opts.parse_mode) payload.parse_mode = opts.parse_mode;
+  if (opts.protect_content) payload.protect_content = true;
+  if (opts.ephemeral_message_parameters) {
+    payload.ephemeral_message_parameters = opts.ephemeral_message_parameters;
+  }
   return apiCall(token, "sendPhoto", payload);
 }
 
@@ -73,7 +122,12 @@ export async function sendPhotoUpload(
   token: string,
   chatId: string | number,
   photo: string | Buffer,
-  opts: { caption?: string; reply_markup?: unknown; parse_mode?: string } = {}
+  opts: {
+    caption?: string;
+    reply_markup?: unknown;
+    parse_mode?: string;
+    protect_content?: boolean;
+  } = {}
 ) {
   if (typeof photo === "string") {
     return sendPhoto(token, chatId, photo, opts);
@@ -85,6 +139,7 @@ export async function sendPhotoUpload(
   if (opts.caption) form.append("caption", opts.caption);
   if (opts.parse_mode) form.append("parse_mode", opts.parse_mode);
   if (opts.reply_markup) form.append("reply_markup", JSON.stringify(opts.reply_markup));
+  if (opts.protect_content) form.append("protect_content", "true");
 
   const res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
     method: "POST",
@@ -127,6 +182,11 @@ export async function setMyShortDescription(token: string, description: string) 
   return apiCall(token, "setMyShortDescription", { short_description: description });
 }
 
+/** Display name shown in Telegram (Add Bot sheet, chats). */
+export async function setMyName(token: string, name: string) {
+  return apiCall(token, "setMyName", { name });
+}
+
 export async function getChat(token: string, chatId: string | number) {
   return apiCall(token, "getChat", { chat_id: chatId });
 }
@@ -141,6 +201,33 @@ export async function leaveChat(token: string, chatId: string | number) {
 
 export async function deleteMessage(token: string, chatId: string | number, messageId: number) {
   return apiCall(token, "deleteMessage", { chat_id: chatId, message_id: messageId });
+}
+
+export async function editMessageReplyMarkup(
+  token: string,
+  chatId: string | number,
+  messageId: number,
+  replyMarkup: unknown
+) {
+  return apiCall(token, "editMessageReplyMarkup", {
+    chat_id: chatId,
+    message_id: messageId,
+    reply_markup: replyMarkup,
+  });
+}
+
+/** Delete a private ephemeral tip (Bot API). */
+export async function deleteEphemeralMessage(
+  token: string,
+  chatId: string | number,
+  receiverUserId: number,
+  ephemeralMessageId: number
+) {
+  return apiCall(token, "deleteEphemeralMessage", {
+    chat_id: chatId,
+    receiver_user_id: receiverUserId,
+    ephemeral_message_id: ephemeralMessageId,
+  });
 }
 
 export async function deleteWebhook(token: string, dropPending = false) {
@@ -202,6 +289,9 @@ export function normalizeUpdate(update: any) {
   if (!msg) return null;
   const chat = msg.chat || {};
   const user = msg.from || {};
+  const caption = typeof msg.caption === "string" ? msg.caption : "";
+  const bodyText = typeof msg.text === "string" ? msg.text : "";
+  const photoId = photoFileId(msg);
   return {
     update_id: update.update_id,
     kind: chat.type === "channel" ? "channel_post" : "message",
@@ -213,7 +303,14 @@ export function normalizeUpdate(update: any) {
     from_is_bot: Boolean(user.is_bot),
     from_name: user.first_name || user.username || "channel/unknown",
     message_id: msg.message_id,
-    text: msg.text || msg.caption || "",
+    /** Body text or caption (for risk scan / rewrite). */
+    text: bodyText || caption || "",
+    caption,
+    has_text_body: Boolean(bodyText.trim()),
+    has_caption: Boolean(caption.trim()),
+    photo_file_id: photoId,
+    has_photo: Boolean(photoId),
+    media_group_id: msg.media_group_id ? String(msg.media_group_id) : null,
     date: msg.date,
   };
 }
