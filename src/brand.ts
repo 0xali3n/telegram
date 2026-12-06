@@ -12,16 +12,16 @@ export const TAGLINE = "Protect your channel. Stay online.";
 export const RULE = "──────────────";
 
 export const BOT_SHORT_DESCRIPTION =
-  "🛡 Channel protection — manage plans on the website; this bot guards your posts.";
+  "🛡 Channel protection — buy on the website; this bot guards your posts.";
 
 export const BOT_DESCRIPTION = [
   "TG Protection keeps your sports & news channels safe and on-brand.",
   "",
-  "Buy and manage your plan on the website. This bot protects your channel and sends your portal login after payment is approved.",
+  "Buy your plan on the website. After approval we message you here with access — then you can add channels.",
 ].join("\n");
 
 export const BOT_COMMANDS = [
-  { command: "start", description: "Open website & portal links" },
+  { command: "start", description: "Open the website" },
 ];
 
 /** Hero block shown on home / any chat. */

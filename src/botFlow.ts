@@ -62,11 +62,17 @@ function addUrl(botUsername: string): string {
   return `tg://resolve?domain=${bot}&startchannel&admin=${CHANNEL_ADMIN_RIGHTS}`;
 }
 
-function siteKb(botUsername: string): ReplyMarkup {
+/** First-time / non-members — landing only (no portal, no add-channel). */
+function guestKb(): ReplyMarkup {
+  return kb([[{ text: "🌐 Open website", url: webBaseUrl() }]]);
+}
+
+/** Paying members with portal login. */
+function memberKb(botUsername: string, portalUrl: string): ReplyMarkup {
   return kb([
-    [{ text: "🌐 Open website", url: webBaseUrl() }],
-    [{ text: "👤 User portal", url: portalBaseUrl() }],
+    [{ text: "Open portal", url: portalUrl }],
     [{ text: "➕ Add me to a channel", url: addUrl(botUsername) }],
+    [{ text: "🌐 Website", url: webBaseUrl() }],
   ]);
 }
 
@@ -142,18 +148,25 @@ function friendlyTgError(error: unknown): string {
   return `Telegram error: ${raw.slice(0, 160)}`;
 }
 
-function approvedPortalKb(creds: {
-  username: string;
-  password: string;
-  portalUrl: string;
-}): ReplyMarkup {
-  return kb([
+function approvedPortalKb(
+  creds: {
+    username: string;
+    password: string;
+    portalUrl: string;
+  },
+  botUsername?: string
+): ReplyMarkup {
+  const rows: InlineButton[][] = [
     [{ text: "Open portal", url: creds.portalUrl }],
     [
       { text: "Copy username", copy_text: { text: creds.username } },
       { text: "Copy password", copy_text: { text: creds.password } },
     ],
-  ]);
+  ];
+  if (botUsername) {
+    rows.splice(1, 0, [{ text: "➕ Add me to a channel", url: addUrl(botUsername) }]);
+  }
+  return kb(rows);
 }
 
 /** Notify customer after operator approves payment — brand welcome + login. */
@@ -266,13 +279,14 @@ async function showWebsiteHome(
     /* ignore */
   }
 
+  // Members only — login + portal + add channel
   if (username && password) {
     const lines = [
       `Hi ${name} 👋`,
       "",
       `🛡 <b>${brand.BRAND_NAME}</b>`,
       brand.RULE,
-      `Your portal login:`,
+      `Your login:`,
       ``,
       `Username · <code>${username}</code>`,
       `Password · <code>${password}</code>`,
@@ -284,26 +298,27 @@ async function showWebsiteHome(
       token,
       telegramId,
       lines.join("\n"),
-      approvedPortalKb({ username, password, portalUrl: portal })
+      approvedPortalKb({ username, password, portalUrl: portal }, botUsername)
     );
     return;
   }
 
+  // First-time / non-members — landing only
   const text = [
     `Hi ${name} 👋`,
     "",
     `🛡 <b>${brand.BRAND_NAME}</b>`,
+    `<i>${brand.TAGLINE}</i>`,
     brand.RULE,
-    `Plans, payment, and account management are on the <b>website</b>.`,
-    `This chat is for protection alerts and your portal login after approval.`,
+    `Plans and payment are on the <b>website</b>.`,
+    `After approval we’ll message you here with access.`,
     "",
-    `🌐 Website: <code>${webBaseUrl()}</code>`,
-    `👤 Portal: <code>${portal}</code>`,
+    `🌐 <code>${webBaseUrl()}</code>`,
   ].join("\n");
-  await present(token, telegramId, text, siteKb(botUsername));
+  await present(token, telegramId, text, guestKb());
 }
 
-/** Portal “Add channel” → /start addchannel — credentials + add-as-admin picker. */
+/** Portal “Add channel” → /start addchannel — members only. */
 async function showAddChannelGuide(
   token: string,
   telegramId: number,
@@ -319,7 +334,26 @@ async function showAddChannelGuide(
     username = String(acc?.username || "").trim();
     password = String(acc?.password || "");
   } catch {
-    /* ignore — still show add guide */
+    /* ignore */
+  }
+
+  // Non-members cannot add the bot to channels via this deep link
+  if (!username || !password) {
+    await present(
+      token,
+      telegramId,
+      [
+        `Hi ${name},`,
+        "",
+        `🛡 <b>${brand.BRAND_NAME}</b>`,
+        brand.RULE,
+        `Get access on the website first. After approval you’ll get login details here — then you can add channels.`,
+        "",
+        `🌐 <code>${webBaseUrl()}</code>`,
+      ].join("\n"),
+      guestKb()
+    );
+    return;
   }
 
   const lines = [
@@ -332,34 +366,28 @@ async function showAddChannelGuide(
     `3. Leave admin rights ON → Add`,
     "",
     `I’ll detect it automatically — then confirm in the portal.`,
+    "",
+    brand.RULE,
+    `Your login (keep this):`,
+    ``,
+    `Username · <code>${username}</code>`,
+    `Password · <code>${password}</code>`,
+    `Portal · <code>${portal}</code>`,
   ];
 
-  if (username && password) {
-    lines.push(
-      "",
-      brand.RULE,
-      `Your portal login (keep this):`,
-      ``,
-      `Username · <code>${username}</code>`,
-      `Password · <code>${password}</code>`,
-      `Portal · <code>${portal}</code>`
-    );
-  } else {
-    lines.push("", `Portal · <code>${portal}</code>`);
-  }
-
-  const rows: InlineButton[][] = [[{ text: "➕ Add bot to channel", url: addUrl(botUsername) }]];
-  if (username && password) {
-    rows.push([{ text: "Open portal", url: portal }]);
-    rows.push([
-      { text: "Copy username", copy_text: { text: username } },
-      { text: "Copy password", copy_text: { text: password } },
-    ]);
-  } else {
-    rows.push([{ text: "Open portal", url: portal }]);
-  }
-
-  await present(token, telegramId, lines.join("\n"), kb(rows));
+  await present(
+    token,
+    telegramId,
+    lines.join("\n"),
+    kb([
+      [{ text: "➕ Add bot to channel", url: addUrl(botUsername) }],
+      [{ text: "Open portal", url: portal }],
+      [
+        { text: "Copy username", copy_text: { text: username } },
+        { text: "Copy password", copy_text: { text: password } },
+      ],
+    ])
+  );
 }
 
 /** After website “I’ve paid” → deep link Start — confirm DM channel is open (no portal yet). */
@@ -376,10 +404,9 @@ async function showCheckoutConnected(
     "",
     `✅ <b>You're connected.</b>`,
     "",
-    `We’ll message you here after payment is verified — with your portal login.`,
+    `We’ll message you here after payment is verified — with your login details.`,
   ].join("\n");
-  // No buttons yet — Open portal + credentials only after admin approve
-  await present(token, telegramId, text);
+  await present(token, telegramId, text, guestKb());
 }
 
 export async function handlePrivateMessage(
@@ -595,8 +622,8 @@ export async function verifyLatestChannel(
     await present(
       token,
       telegramId,
-      "No channel on your account yet — add it from the website / portal, then add me as admin.",
-      siteKb(botUsername)
+      "No channel on your account yet — open the portal, tap Add channel, then add me as admin.",
+      memberKb(botUsername, portalBaseUrl())
     );
     return false;
   }
@@ -635,7 +662,7 @@ export async function verifyLatestChannel(
     username = String(chat.username || username || "").toLowerCase();
     hasProtectedContent = Boolean(chat.has_protected_content);
   } catch (error) {
-    await present(token, telegramId, friendlyTgError(error), siteKb(botUsername));
+    await present(token, telegramId, friendlyTgError(error), memberKb(botUsername, portalBaseUrl()));
     return false;
   }
 
@@ -649,7 +676,7 @@ export async function verifyLatestChannel(
   try {
     member = await tg.getChatMember(token, Number(chatId), botId);
   } catch (error) {
-    await present(token, telegramId, friendlyTgError(error), siteKb(botUsername));
+    await present(token, telegramId, friendlyTgError(error), memberKb(botUsername, portalBaseUrl()));
     return false;
   }
 
@@ -695,7 +722,7 @@ export async function verifyLatestChannel(
       `Tip: enable <b>Restrict Saving Content</b> in channel permissions for stronger copy protection.`
     );
   }
-  await present(token, telegramId, lines.join("\n"), siteKb(botUsername));
+  await present(token, telegramId, lines.join("\n"), memberKb(botUsername, portalBaseUrl()));
   return true;
 }
 
@@ -900,7 +927,7 @@ export async function handleMyChatMember(
           `Buy protection on the website, then add me again.`,
           `<code>${webBaseUrl()}</code>`,
         ].join("\n"),
-        siteKb(botUsername)
+        guestKb()
       );
     } catch {
       /* no DM yet */
