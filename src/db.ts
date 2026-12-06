@@ -287,10 +287,10 @@ export const PLANS: Record<
   string,
   { code: string; name: string; max_channels: number; price_label: string; price_amount: number }
 > = {
-  "1ch": { code: "1ch", name: "1 Channel", max_channels: 1, price_label: "$250 / 30d", price_amount: 250 },
-  "3ch": { code: "3ch", name: "3 Channels", max_channels: 3, price_label: "$500 / 30d", price_amount: 500 },
-  "5ch": { code: "5ch", name: "5 Channels", max_channels: 5, price_label: "$750 / 30d", price_amount: 750 },
-  "10ch": { code: "10ch", name: "10 Channels", max_channels: 10, price_label: "$1,000 / 30d", price_amount: 1000 },
+  "1ch": { code: "1ch", name: "1 Channel", max_channels: 1, price_label: "$249 / 30d", price_amount: 249 },
+  "3ch": { code: "3ch", name: "3 Channels", max_channels: 3, price_label: "$699 / 30d", price_amount: 699 },
+  "5ch": { code: "5ch", name: "5 Channels", max_channels: 5, price_label: "$999 / 30d", price_amount: 999 },
+  "10ch": { code: "10ch", name: "10 Channels", max_channels: 10, price_label: "$1,799 / 30d", price_amount: 1799 },
   custom: { code: "custom", name: "Custom", max_channels: 99, price_label: "Flexible", price_amount: 0 },
 };
 
@@ -1175,6 +1175,10 @@ export async function syncUserFromWebOrder(
     throw new Error("Invalid telegram_id — resolve @username before sync");
   }
   const planCode = String(order.plan_code || "1ch");
+  const plan = PLANS[planCode];
+  const fromOrder = Number(order.channel_count) || 0;
+  const channelSlots =
+    fromOrder > 0 ? fromOrder : Number(plan?.max_channels) || 1;
   const channelUsernames = Array.isArray(order.channels)
     ? order.channels.map((c) => String(c).replace(/^@/, "").toLowerCase()).filter(Boolean)
     : [];
@@ -1192,27 +1196,42 @@ export async function syncUserFromWebOrder(
     (resolved?.username ? String(resolved.username).replace(/^@/, "").toLowerCase() : null) ||
     existing?.username ||
     null;
-  await getClient()
-    .from("users")
-    .upsert(
-      {
-        telegram_id: tid,
-        username,
-        first_name: firstName,
-        selected_plan: planCode,
-        plan_status: "pending_payment",
-        payment_status: "pending",
-        payment_amount: amount || null,
-        payment_method: "usdt_trc20",
-        flow_state: "await_payment",
-        channel_username: channels[0]?.username || null,
-        channel_status: channels[0] ? "pending" : null,
-        channels,
-        updated_at: nowIso(),
-        ...(existing ? {} : { created_at: nowIso() }),
-      },
-      { onConflict: "telegram_id" }
-    );
+  const payload: Record<string, unknown> = {
+    telegram_id: tid,
+    username,
+    first_name: firstName,
+    selected_plan: planCode,
+    plan_status: "pending_payment",
+    payment_status: "pending",
+    payment_amount: amount || null,
+    payment_method: "usdt_trc20",
+    flow_state: "await_payment",
+    channel_username: channels[0]?.username || null,
+    channel_status: channels[0] ? "pending" : null,
+    channels,
+    updated_at: nowIso(),
+    ...(existing ? {} : { created_at: nowIso() }),
+  };
+  // Optional column — ignore if schema has no channel_slots yet
+  try {
+    payload.channel_slots = channelSlots;
+    const { error } = await getClient().from("users").upsert(payload, { onConflict: "telegram_id" });
+    if (error && /channel_slots/i.test(error.message)) {
+      delete payload.channel_slots;
+      const retry = await getClient().from("users").upsert(payload, { onConflict: "telegram_id" });
+      if (retry.error) throw retry.error;
+    } else if (error) {
+      throw error;
+    }
+  } catch (err: any) {
+    if (/channel_slots/i.test(String(err?.message || err))) {
+      delete payload.channel_slots;
+      const { error } = await getClient().from("users").upsert(payload, { onConflict: "telegram_id" });
+      if (error) throw error;
+    } else {
+      throw err;
+    }
+  }
 }
 
 /** Persist resolved numeric id on the order after @username → getChat. */

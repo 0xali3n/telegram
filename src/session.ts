@@ -63,6 +63,8 @@ export function bundleFrom(user: UserRow | null) {
   const slotUsed = channels.filter((c) =>
     ["verified", "detected", "pending"].includes(String(c.status || ""))
   ).length;
+  const fromUser = Number((user as any)?.channel_slots) || 0;
+  const slotMax = fromUser > 0 ? fromUser : Number(plan?.max_channels) || 0;
   return {
     user: user || ({} as UserRow),
     channels,
@@ -75,7 +77,7 @@ export function bundleFrom(user: UserRow | null) {
     planStartedAt: startedAt,
     planExpiresAt: expiresAt,
     daysLeft: daysRemaining(expiresAt),
-    channelSlots: { used: slotUsed, max: plan?.max_channels ?? 0 },
+    channelSlots: { used: slotUsed, max: slotMax },
   };
 }
 

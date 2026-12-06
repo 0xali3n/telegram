@@ -22,7 +22,7 @@ export function Pricing() {
           </p>
         </div>
 
-        <div className="mt-10 grid gap-4 sm:grid-cols-2 md:mt-14 md:gap-5 lg:grid-cols-4">
+        <div className="mt-10 grid gap-4 sm:grid-cols-2 md:mt-14 md:gap-5 lg:grid-cols-3 xl:grid-cols-5">
           {CARDS.map((p) => (
             <motion.a
               key={p.code}

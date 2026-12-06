@@ -4,23 +4,25 @@ export const BRAND = {
   tagline: "Protect your channel. Stay online.",
   /** Checkout entry — step 1 of access flow */
   registerUrl: "/register",
-  /** Support / sales — open a chat with the live bot */
-  contactTelegramUrl: "https://t.me/Ind_ProtectionBot",
+  /** Support / sales contact (admin) */
+  contactTelegramUrl: "https://t.me/protect_ur_tg",
   contactTelegramLabel: "Contact us on Telegram",
+  contactUsername: "protect_ur_tg",
+  /** Protection bot (checkout Start / channel add) */
   botUsername: "Ind_ProtectionBot",
-  /** Separate apps / future subdomains */
+  /** Separate apps / future subdomains — not linked from landing */
   portalUrl: process.env.NEXT_PUBLIC_PORTAL_URL || "http://127.0.0.1:3002",
   adminUrl: process.env.NEXT_PUBLIC_ADMIN_URL || "http://127.0.0.1:3000",
 } as const;
 
-export type PlanCode = "1ch" | "3ch" | "10ch" | "custom";
+export type PlanCode = "1ch" | "3ch" | "5ch" | "10ch" | "custom";
 
 export const PLANS = [
   {
     code: "1ch" as const,
     name: "1 Channel",
-    price: "$250",
-    amount: 250,
+    price: "$249",
+    amount: 249,
     channels: 1,
     period: "/ 30 days",
     detail: "One live channel under protection.",
@@ -30,8 +32,8 @@ export const PLANS = [
   {
     code: "3ch" as const,
     name: "3 Channels",
-    price: "$500",
-    amount: 500,
+    price: "$699",
+    amount: 699,
     channels: 3,
     period: "/ 30 days",
     detail: "Best for operators running a small network.",
@@ -39,13 +41,24 @@ export const PLANS = [
     cta: "Get access →",
   },
   {
+    code: "5ch" as const,
+    name: "5 Channels",
+    price: "$999",
+    amount: 999,
+    channels: 5,
+    period: "/ 30 days",
+    detail: "More coverage for growing operators.",
+    highlight: false,
+    cta: "Get access →",
+  },
+  {
     code: "10ch" as const,
     name: "10 Channels",
-    price: "$1,000",
-    amount: 1000,
+    price: "$1,799",
+    amount: 1799,
     channels: 10,
     period: "/ 30 days",
-    detail: "More coverage. Same clean workflow.",
+    detail: "Full coverage. Same clean workflow.",
     highlight: false,
     cta: "Get access →",
   },
@@ -63,14 +76,15 @@ export const CUSTOM_PLAN = {
   cta: "Get access →",
 } as const;
 
-/** Price from channel count — matches published tiers, then $100/ch beyond 10. */
+/** Price from channel count — matches published tiers, then ~$180/ch beyond 10. */
 export function priceForChannels(n: number): number {
   const count = Math.max(0, Math.floor(n));
   if (count <= 0) return 0;
-  if (count === 1) return 250;
-  if (count <= 3) return 500;
-  if (count <= 10) return 1000;
-  return 100 * count;
+  if (count === 1) return 249;
+  if (count <= 3) return 699;
+  if (count <= 5) return 999;
+  if (count <= 10) return 1799;
+  return 180 * count;
 }
 
 export function formatUsd(amount: number): string {
@@ -92,7 +106,7 @@ export const INCLUDED = [
 export const FAQ = [
   {
     q: "How do I start?",
-    a: "Pick a plan, pay on the website. After approval you get portal login on Telegram. Then connect channels from the portal — no channel link needed at checkout.",
+    a: "Pick a plan, pay on the website. After approval you get login details on Telegram — then connect your channels. No channel link needed at checkout.",
   },
   {
     q: "What does protection do?",
@@ -108,15 +122,15 @@ export const FAQ = [
   },
   {
     q: "How does payment work?",
-    a: "After register, you get payment instructions. Once confirmed, portal login details go to the Telegram you provided.",
+    a: "After register, you get payment instructions. Once confirmed, login details go to the Telegram you provided.",
   },
   {
     q: "Private channels supported?",
-    a: "Yes — most customers use private channels. In the portal: prepare a slot → add the bot as admin (Post + Delete) → we lock the real chat ID. Public @username is optional.",
+    a: "Yes — most customers use private channels. After access: add the bot as admin (Post + Delete) → we lock the real chat ID. Public @username is optional.",
   },
   {
     q: "How do I contact you?",
-    a: "Message @Ind_ProtectionBot on Telegram — use Contact us on Telegram on this site.",
+    a: "Message @protect_ur_tg on Telegram — use Contact us on Telegram on this site.",
   },
 ] as const;
 

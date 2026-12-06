@@ -41,7 +41,8 @@ type Draft = {
 };
 
 function resolvePlan(raw: string | null): PlanCode {
-  if (raw === "1ch" || raw === "3ch" || raw === "10ch" || raw === "custom") return raw;
+  if (raw === "1ch" || raw === "3ch" || raw === "5ch" || raw === "10ch" || raw === "custom")
+    return raw;
   return "3ch";
 }
 
@@ -445,7 +446,7 @@ function PayStep({
             Submitting your payment…
           </p>
           <p className="mt-2 max-w-xs text-[13px] leading-relaxed text-ink-soft">
-            Hang tight — next you’ll connect Telegram so we can send your portal login.
+            Hang tight — next you’ll connect Telegram so we can send your login details.
           </p>
         </div>
       </div>
@@ -486,7 +487,7 @@ function PayStep({
         <div className="space-y-3.5 bg-white px-4 py-5 md:px-6">
           <p className="text-[14px] leading-snug text-ink-soft">
             Open the bot and tap <strong className="text-ink">Start</strong> so we can send your
-            portal login when payment is approved.
+            login details when payment is approved.
           </p>
 
           <a
@@ -571,7 +572,7 @@ function PayStep({
           </p>
           <p className="font-display mt-1 text-lg font-bold text-ink">{formatTg(tg)}</p>
           <p className="mt-1.5 text-[12px] leading-snug text-ink-soft">
-            After payment is confirmed, portal login ID, password, and link are sent only to this
+            After payment is confirmed, login ID, password, and access link are sent only to this
             Telegram account. Double-check it before you pay.
           </p>
         </div>
@@ -579,14 +580,14 @@ function PayStep({
         <div className="rounded-xl border border-line bg-bg/80 px-3.5 py-3 text-[13px]">
           Plan slots ·{" "}
           <span className="text-ink-soft">
-            {draft.channelCount} channel(s) — connect private channels later in the portal
+            {draft.channelCount} channel(s) — connect private channels after access is approved
           </span>
         </div>
 
         {order?.returningCustomer ? (
           <div className="rounded-xl border border-accent/20 bg-accent-soft/50 px-3.5 py-3 text-[13px] text-ink-soft">
             We already know this Telegram account. After approval you’ll keep the{" "}
-            <strong className="text-ink">same portal login</strong> — just manage your plan there.
+            <strong className="text-ink">same login</strong> — manage your plan from there.
           </div>
         ) : null}
 

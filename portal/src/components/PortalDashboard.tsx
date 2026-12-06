@@ -32,10 +32,13 @@ type Account = {
 function planMeta(code?: string | null, slotFallback?: number | null) {
   const all = [...PLANS, CUSTOM_PLAN];
   const found = all.find((p) => p.code === code);
+  const fromDb = Number(slotFallback) || 0;
   if (found && found.code !== "custom") {
-    return { name: found.name, slots: found.channels };
+    // Prefer DB slots when set (custom upgrades / order channel_count)
+    const slots = fromDb > 0 ? fromDb : found.channels;
+    return { name: found.name, slots };
   }
-  const n = Number(slotFallback) || Number(found?.channels) || 1;
+  const n = fromDb || Number(found?.channels) || 1;
   return { name: n === 1 ? "1 Channel" : `${n} Channels`, slots: n };
 }
 

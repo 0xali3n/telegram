@@ -41,10 +41,12 @@ export function GlassNav() {
 
           <div className="flex items-center gap-2">
             <a
-              href={BRAND.portalUrl}
+              href={BRAND.contactTelegramUrl}
+              target="_blank"
+              rel="noopener noreferrer"
               className="hidden rounded-full px-3 py-2 text-[12px] font-semibold text-ink-soft transition hover:bg-black/[0.04] hover:text-ink sm:inline-flex sm:text-[13px]"
             >
-              Portal
+              @{BRAND.contactUsername}
             </a>
             <a
               href={BRAND.registerUrl}
@@ -84,20 +86,13 @@ export function GlassNav() {
                   </a>
                 ))}
                 <a
-                  href={BRAND.portalUrl}
-                  onClick={() => setOpen(false)}
-                  className="block rounded-xl px-3 py-2.5 text-sm font-medium text-ink-soft hover:bg-black/[0.04] hover:text-ink"
-                >
-                  Portal
-                </a>
-                <a
                   href={BRAND.contactTelegramUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() => setOpen(false)}
                   className="block rounded-xl px-3 py-2.5 text-sm font-semibold text-accent hover:bg-accent-soft/50"
                 >
-                  Contact on Telegram
+                  @{BRAND.contactUsername}
                 </a>
               </div>
             </motion.div>

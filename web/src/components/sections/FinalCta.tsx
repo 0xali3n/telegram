@@ -48,7 +48,7 @@ export function FinalCta() {
           </motion.a>
         </div>
         <p className="mt-4 text-[13px] text-ink-faint">
-          @{BRAND.botUsername}
+          @{BRAND.contactUsername}
         </p>
       </div>
     </section>

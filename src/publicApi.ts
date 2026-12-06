@@ -11,12 +11,13 @@ import { getBotUsername } from "./runtime.js";
 const HOUR = 60 * 60 * 1000;
 const USDT_TRC20_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
 
-type PlanCode = "1ch" | "3ch" | "10ch" | "custom";
+type PlanCode = "1ch" | "3ch" | "5ch" | "10ch" | "custom";
 
 const FIXED_PLANS: Record<Exclude<PlanCode, "custom">, { amount: number; channels: number }> = {
-  "1ch": { amount: 250, channels: 1 },
-  "3ch": { amount: 500, channels: 3 },
-  "10ch": { amount: 1000, channels: 10 },
+  "1ch": { amount: 249, channels: 1 },
+  "3ch": { amount: 699, channels: 3 },
+  "5ch": { amount: 999, channels: 5 },
+  "10ch": { amount: 1799, channels: 10 },
 };
 
 function relaxCheckoutLimits(): boolean {
@@ -26,10 +27,11 @@ function relaxCheckoutLimits(): boolean {
 function priceForChannels(n: number): number {
   const count = Math.max(0, Math.floor(n));
   if (count <= 0) return 0;
-  if (count === 1) return 250;
-  if (count <= 3) return 500;
-  if (count <= 10) return 1000;
-  return 100 * count;
+  if (count === 1) return 249;
+  if (count <= 3) return 699;
+  if (count <= 5) return 999;
+  if (count <= 10) return 1799;
+  return 180 * count;
 }
 
 function resolveBase(plan: PlanCode, channelCount: number, clientAmount: number): number {
@@ -126,7 +128,7 @@ export async function checkoutCreate(
   if (!parsedTg || !telegramId) {
     return { status: 400, body: { ok: false, error: "Invalid Telegram @username or link" } };
   }
-  if (!["1ch", "3ch", "10ch", "custom"].includes(plan)) {
+  if (!["1ch", "3ch", "5ch", "10ch", "custom"].includes(plan)) {
     return { status: 400, body: { ok: false, error: "Invalid plan" } };
   }
   if (!Number.isFinite(channelCount) || channelCount < 1) {

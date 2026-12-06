@@ -38,10 +38,12 @@ export function Footer() {
             Get access
           </a>
           <a
-            href={BRAND.portalUrl}
+            href={BRAND.contactTelegramUrl}
+            target="_blank"
+            rel="noopener noreferrer"
             className="text-sm font-semibold text-ink transition hover:text-accent"
           >
-            User portal
+            @{BRAND.contactUsername}
           </a>
         </nav>
       </div>
